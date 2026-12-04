@@ -1,5 +1,6 @@
 package ke.co.majilink.ui.auth
 
+import ke.co.majilink.push.PushRegistrar
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -174,7 +175,10 @@ class AuthViewModel(
         viewModelScope.launch {
             state = state.copy(busy = true, error = null, fieldErrors = emptyMap())
             repo.setPin(pin, password).fold(
-                onSuccess = { state = state.copy(busy = false) },
+                onSuccess = {
+                    SessionStore.pinSet = true
+                    state = state.copy(busy = false)
+                },
                 onFailure = { showFailure(it) }
             )
         }
@@ -201,13 +205,17 @@ class AuthViewModel(
         }
         SessionStore.save(payload)
         SessionStore.identifier = identifier
-        SessionStore.mode = "customer"
+        // Keep vendor mode for vendors who were using it; everyone else starts as a customer.
+        if (!payload.user.modes.contains("vendor")) SessionStore.mode = "customer"
+        PushRegistrar.register()
         state = state.copy(
             busy = false,
             signedIn = true,
             identifier = identifier,
             error = null
         )
+        // Rebuilds the screen tree (and its view models) for this user.
+        SessionStore.beginSession()
     }
 
     private fun showFailure(error: Throwable) {

@@ -9,21 +9,18 @@ import com.google.firebase.messaging.RemoteMessage
 import ke.co.majilink.MainActivity
 import ke.co.majilink.MajiLinkApp
 import ke.co.majilink.R
-import ke.co.majilink.data.MajiRepository
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 /**
- * Push receiver. Registration of the device token happens on login; the server
- * keeps it on user_devices and pushes on order events.
+ * Push receiver. The device token is registered after sign-in and on each start
+ * (PushRegistrar); a rotated token is sent here. The server keeps it on
+ * user_devices and pushes on order events.
  */
 class MajiMessagingService : FirebaseMessagingService() {
 
     override fun onNewToken(token: String) {
-        CoroutineScope(Dispatchers.IO).launch {
-            MajiRepository().savePushToken(token)
-        }
+        // Before sign-in there is no session to attach it to; PushRegistrar sends
+        // the current token right after the user signs in.
+        PushRegistrar.send(token)
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
@@ -35,9 +32,18 @@ class MajiMessagingService : FirebaseMessagingService() {
             MajiLinkApp.CHANNEL_DEFAULT
         }
 
-        val intent = Intent(this, MainActivity::class.java)
+        // Tapping opens the order the notification is about, not just the app.
+        val orderId = message.data["order_id"]
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (orderId != null) {
+                putExtra(MainActivity.EXTRA_ORDER_ID, orderId)
+                putExtra(MainActivity.EXTRA_TYPE, message.data["type"].orEmpty())
+            }
+        }
+        val requestCode = orderId?.toIntOrNull() ?: 0
         val pending = PendingIntent.getActivity(
-            this, 0, intent,
+            this, requestCode, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
@@ -52,6 +58,7 @@ class MajiMessagingService : FirebaseMessagingService() {
             .build()
 
         getSystemService(NotificationManager::class.java)
-            .notify(System.currentTimeMillis().toInt(), notification)
+            // One notification per order: a newer update replaces the older one.
+            .notify(orderId?.toIntOrNull() ?: System.currentTimeMillis().toInt(), notification)
     }
 }

@@ -7,6 +7,15 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+// Firebase (push notifications) is configured by app/google-services.json from the
+// Firebase console. Without it the app still builds, but FCM never initialises
+// and vendors only see new orders while the app is open.
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
+} else {
+    logger.warn("MajiLink: app/google-services.json is missing; push notifications are disabled in this build.")
+}
+
 val productionApiBase = "https://majilink.co.ke/api/v1/"
 val debugApiBase = "http://10.0.2.2:8099/api/v1/"
 val apiBaseOverride = (project.findProperty("majilink.apiBase") as String?)?.trim().orEmpty()
@@ -52,10 +61,14 @@ android {
                 abiFilters += listOf("arm64-v8a", "armeabi-v7a")
             }
             buildConfigField("String", "API_BASE", "\"${apiBase("release")}\"")
+            // Release traffic (session tokens included) must never go over plain HTTP.
+            manifestPlaceholders["usesCleartextTraffic"] = "false"
         }
         debug {
             applicationIdSuffix = ".debug"
             buildConfigField("String", "API_BASE", "\"${apiBase("debug")}\"")
+            // The local dev server (10.0.2.2:8099) speaks plain HTTP.
+            manifestPlaceholders["usesCleartextTraffic"] = "true"
         }
     }
 

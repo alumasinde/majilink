@@ -97,6 +97,8 @@ class MajiRepository(
 
     suspend fun devices() = ApiClient.safe { api.devices() }
 
+    suspend fun revokeDevice(id: Long) = ApiClient.safe { api.revokeDevice(id) }
+
     // --- Locations ----------------------------------------------------------
 
     suspend fun locations() = ApiClient.safe { api.locations() }.onSuccess { payload ->
@@ -121,6 +123,8 @@ class MajiRepository(
         }
 
     suspend fun deleteLocation(id: Long) = ApiClient.safe { api.deleteLocation(id) }
+
+    suspend fun makeDefaultLocation(id: Long) = ApiClient.safe { api.updateLocation(id, mapOf("is_default" to true)) }
 
     // --- Vendors ------------------------------------------------------------
 
@@ -234,6 +238,10 @@ class MajiRepository(
     suspend fun markOnTheWay(id: Long) = ApiClient.safe { api.markOnTheWay(id) }
 
     suspend fun markDelivered(id: Long) = ApiClient.safe { api.markDelivered(id) }
+
+    suspend fun vendorCancelOrder(id: Long, reason: String) = ApiClient.safe {
+        api.vendorCancelOrder(id, mapOf("reason" to reason))
+    }
 
     suspend fun wallet() = ApiClient.safe { api.wallet() }
 

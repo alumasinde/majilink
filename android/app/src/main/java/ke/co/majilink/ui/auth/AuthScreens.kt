@@ -616,6 +616,10 @@ fun PinLoginScreen(
         ) == BiometricManager.BIOMETRIC_SUCCESS
     }
 
+    // Fingerprint unlock renews the stored session, so it only works while one exists.
+    val canUseBiometric = biometricAvailable && SessionStore.biometricGate && SessionStore.isLoggedIn
+    val pinAvailable = SessionStore.pinSet
+
     fun promptBiometric() {
         val activity = context as? FragmentActivity ?: return
         val prompt = BiometricPrompt(
@@ -639,7 +643,7 @@ fun PinLoginScreen(
     }
 
     LaunchedEffect(Unit) {
-        if (SessionStore.biometricGate && biometricAvailable) {
+        if (canUseBiometric) {
             promptBiometric()
         }
     }
@@ -668,7 +672,11 @@ fun PinLoginScreen(
                 )
             }
             Spacer(Modifier.height(16.dp))
-            Text("Welcome back", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Text(
+                if (SessionStore.isLoggedIn) "Unlock MajiLink" else "Welcome back",
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold
+            )
             Text(
                 SessionStore.identifier.orEmpty(),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -676,27 +684,40 @@ fun PinLoginScreen(
             )
             Spacer(Modifier.height(22.dp))
             ErrorBanner(state.error) { viewModel.dismissError() }
-            OtpInput(
-                value = pin,
-                onValueChange = {
-                    pin = it
-                    viewModel.dismissError()
-                },
-                enabled = !state.busy,
-                error = state.fieldErrors["pin"] != null,
-                masked = true
-            )
-            Spacer(Modifier.height(22.dp))
-            PrimaryButton(
-                text = if (state.busy) "Unlocking…" else "Unlock",
-                onClick = { viewModel.loginWithPin(pin) },
-                enabled = pin.length == 6,
-                loading = state.busy
-            )
-            if (biometricAvailable && SessionStore.biometricGate) {
+            if (pinAvailable) {
+                Text("Enter your 6-digit PIN", fontSize = 14.sp)
+                Spacer(Modifier.height(10.dp))
+                OtpInput(
+                    value = pin,
+                    onValueChange = {
+                        pin = it
+                        viewModel.dismissError()
+                        if (it.length == 6 && !state.busy) viewModel.loginWithPin(it)
+                    },
+                    enabled = !state.busy,
+                    error = state.fieldErrors["pin"] != null,
+                    masked = true
+                )
+                Spacer(Modifier.height(22.dp))
+                PrimaryButton(
+                    text = if (state.busy) "Unlocking…" else "Unlock",
+                    onClick = { viewModel.loginWithPin(pin) },
+                    enabled = pin.length == 6,
+                    loading = state.busy
+                )
+            }
+            if (canUseBiometric) {
                 Spacer(Modifier.height(6.dp))
-                TextButton(onClick = { promptBiometric() }) {
-                    Text("Use fingerprint", color = MaterialTheme.colorScheme.primary)
+                if (pinAvailable) {
+                    TextButton(onClick = { promptBiometric() }) {
+                        Text("Use fingerprint", color = MaterialTheme.colorScheme.primary)
+                    }
+                } else {
+                    PrimaryButton(
+                        text = if (state.busy) "Unlocking…" else "Unlock with fingerprint",
+                        onClick = { promptBiometric() },
+                        loading = state.busy
+                    )
                 }
             }
             Spacer(Modifier.height(4.dp))

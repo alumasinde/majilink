@@ -10,7 +10,16 @@ data class RuntimeConfig(
     val endpoint: EndpointConfig? = null,
     val flags: Map<String, Boolean> = emptyMap(),
     val limits: RuntimeLimits? = null,
+    val lookups: RuntimeLookups? = null,
     val serverTime: String? = null
+)
+
+data class LookupItem(val id: Long = 0, val name: String = "", val intervalDays: Int? = null)
+
+/** Reference lists for forms, so the app never hard-codes database ids. */
+data class RuntimeLookups(
+    val waterSources: List<LookupItem> = emptyList(),
+    val frequencies: List<LookupItem> = emptyList()
 )
 
 data class AppGateConfig(

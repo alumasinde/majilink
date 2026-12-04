@@ -10,6 +10,7 @@ import ke.co.majilink.data.AppGate
 import ke.co.majilink.data.ServerStore
 import ke.co.majilink.data.SessionStore
 import ke.co.majilink.data.api.ApiClient
+import ke.co.majilink.push.PushRegistrar
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,6 +30,7 @@ class MajiLinkApp : Application() {
         AppGate.evaluate()
         createNotificationChannels()
         scope.launch { ServerStore.refresh() }
+        PushRegistrar.register()
     }
 
     private fun createNotificationChannels() {

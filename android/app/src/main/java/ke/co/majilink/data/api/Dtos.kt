@@ -35,9 +35,12 @@ class ApiException(
 
 data class DeviceDto(
     val id: Long = 0,
+    val deviceName: String? = null,
     val deviceUid: String? = null,
     val pinSet: Boolean = false,
-    val biometricEnabled: Boolean = false
+    val biometricEnabled: Boolean = false,
+    val lastUsedAt: String? = null,
+    val revoked: Boolean = false
 )
 
 data class UserDto(
@@ -327,6 +330,10 @@ data class VendorApplicationDto(
     val deliveryRadiusKm: String = "0.00",
     val baseLat: Double = 0.0,
     val baseLng: Double = 0.0,
+    val baseNote: String? = null,
+    val opensAt: String? = null,
+    val closesAt: String? = null,
+    val payoutPhone: String? = null,
     val status: String = "",
     val rejectionReason: String? = null,
     val isOnline: Boolean = false,

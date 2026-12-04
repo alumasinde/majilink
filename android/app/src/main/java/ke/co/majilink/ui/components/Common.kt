@@ -89,7 +89,16 @@ private val chipColors: Map<String, Pair<Color, Color>> = mapOf(
     "delivered" to (Color(0xFF4ADE80) to Color(0x334ADE80)),
     "cancelled" to (Color(0xFFFF8585) to Color(0x33FF8585)),
     "declined" to (Color(0xFFFF8585) to Color(0x33FF8585)),
-    "expired" to (Color(0xFFFF8585) to Color(0x33FF8585))
+    "expired" to (Color(0xFFFF8585) to Color(0x33FF8585)),
+    "rejected" to (Color(0xFFFF8585) to Color(0x33FF8585)),
+    "suspended" to (Color(0xFFFF8585) to Color(0x33FF8585)),
+    "failed" to (Color(0xFFFF8585) to Color(0x33FF8585)),
+    "paid" to (Color(0xFF4ADE80) to Color(0x334ADE80)),
+    "approved" to (Color(0xFF4ADE80) to Color(0x334ADE80)),
+    "refunded" to (Color(0xFF6BB8FF) to Color(0x336BB8FF)),
+    "requested" to (Color(0xFFF5C076) to Color(0x33F5A623)),
+    "unpaid" to (Color(0xFFF5C076) to Color(0x33F5A623)),
+    "default" to (Color(0xFF6BB8FF) to Color(0x336BB8FF))
 )
 
 @Composable

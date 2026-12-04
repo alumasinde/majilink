@@ -51,6 +51,9 @@ interface MajiApi {
     @GET("auth/devices")
     suspend fun devices(): Envelope<Map<String, List<DeviceDto>>>
 
+    @DELETE("auth/devices/{id}")
+    suspend fun revokeDevice(@Path("id") id: Long): Envelope<Map<String, Any>>
+
     // Customer: pins
     @GET("locations")
     suspend fun locations(): Envelope<Map<String, List<LocationDto>>>
@@ -158,6 +161,9 @@ interface MajiApi {
 
     @POST("vendor/orders/{id}/delivered")
     suspend fun markDelivered(@Path("id") id: Long): Envelope<OrderDto>
+
+    @POST("vendor/orders/{id}/cancel")
+    suspend fun vendorCancelOrder(@Path("id") id: Long, @Body body: Map<String, String>): Envelope<OrderDto>
 
     @GET("vendor/wallet")
     suspend fun wallet(): Envelope<WalletDto>

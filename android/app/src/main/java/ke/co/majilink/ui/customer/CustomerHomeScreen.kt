@@ -37,6 +37,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,7 +57,9 @@ import ke.co.majilink.data.api.OrderDto
 import ke.co.majilink.data.api.VendorSummaryDto
 import ke.co.majilink.ui.components.ActionButton
 import ke.co.majilink.ui.components.EmptyState
-import ke.co.majilink.ui.components.ErrorBanner
+import ke.co.majilink.ui.components.Formats
+import ke.co.majilink.ui.components.MessageBanner
+import ke.co.majilink.ui.components.PollWhileResumed
 import ke.co.majilink.ui.components.ListSkeleton
 import ke.co.majilink.ui.components.OfflineBanner
 import ke.co.majilink.ui.components.OutlineAction
@@ -65,6 +69,7 @@ import ke.co.majilink.ui.components.SkeletonBlock
 import ke.co.majilink.ui.components.StatusChip
 import ke.co.majilink.ui.theme.MajiPalette
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CustomerHomeScreen(
     viewModel: CustomerViewModel,
@@ -76,7 +81,12 @@ fun CustomerHomeScreen(
     val locations = viewModel.locations
     var pinMenuOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { viewModel.loadLocations() }
+    LaunchedEffect(Unit) { viewModel.loadLocations(selectDefault = false) }
+    // Keeps the active-order card current while the customer browses.
+    PollWhileResumed(key = Unit, intervalMs = { 20_000L }) {
+        viewModel.loadActiveOrder()
+        true
+    }
 
     Scaffold { padding ->
         Column(
@@ -94,7 +104,9 @@ fun CustomerHomeScreen(
                 onSelect = { viewModel.selectLocation(it) }
             )
             OfflineBanner(home.offline)
-            ErrorBanner(viewModel.message) { viewModel.clearMessage() }
+            Box(Modifier.padding(horizontal = 16.dp)) {
+                MessageBanner(viewModel.message) { viewModel.clearMessage() }
+            }
             AnimatedVisibility(
                 visible = home.loading && home.vendors.isNotEmpty(),
                 enter = fadeIn(),
@@ -109,11 +121,17 @@ fun CustomerHomeScreen(
                 )
             }
 
+            PullToRefreshBox(
+                isRefreshing = home.loading && home.vendors.isNotEmpty(),
+                onRefresh = { viewModel.reloadVendors() },
+                modifier = Modifier.fillMaxSize()
+            ) {
             LazyColumn(Modifier.fillMaxSize()) {
                 item {
                     MeterCard(
                         order = home.activeOrder,
-                        loading = home.loading,
+                        activeCount = home.activeCount,
+                        loading = home.loading && home.activeOrder == null,
                         onTrack = { home.activeOrder?.let { onTrackOrder(it.id) } }
                     )
                 }
@@ -136,7 +154,7 @@ fun CustomerHomeScreen(
                 if (home.loading && home.vendors.isEmpty()) {
                     item { ListSkeleton(rows = 3) }
                 }
-                if (!home.loading && locations.isEmpty()) {
+                if (!home.loading && viewModel.locationsLoaded && locations.isEmpty()) {
                     item {
                         EmptyState(
                             title = "Pin your delivery spot",
@@ -186,6 +204,7 @@ fun CustomerHomeScreen(
                     )
                 }
                 item { Spacer(Modifier.height(24.dp)) }
+            }
             }
         }
     }
@@ -283,7 +302,7 @@ private fun HomeHeader(
                         modifier = Modifier.size(14.dp)
                     )
                     Spacer(Modifier.width(6.dp))
-                    Text("Majilink", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                    Text("MajiLink", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
         }
@@ -327,7 +346,7 @@ private fun RadiusPicker(radiusKm: Double, maxRadiusKm: Double, onPick: (Double)
 }
 
 @Composable
-private fun MeterCard(order: OrderDto?, loading: Boolean, onTrack: () -> Unit) {
+private fun MeterCard(order: OrderDto?, activeCount: Int, loading: Boolean, onTrack: () -> Unit) {
     SectionCard(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
@@ -345,14 +364,17 @@ private fun MeterCard(order: OrderDto?, loading: Boolean, onTrack: () -> Unit) {
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("Maji Meter", fontWeight = FontWeight.Bold)
+                Text(
+                    if (activeCount > 1) "$activeCount active orders" else "Your delivery",
+                    fontWeight = FontWeight.Bold
+                )
                 if (loading) {
                     Spacer(Modifier.height(5.dp))
                     SkeletonBlock(Modifier.fillMaxWidth(0.75f).height(12.dp))
                 } else {
                     Text(
-                        order?.let { "${it.quantity} jerrycans · ${it.vendor.businessName}" }
-                            ?: "No active order right now",
+                        order?.let { "${it.quantity} × 20L · ${it.vendor.businessName}" }
+                            ?: "No active order. Pick a vendor below to order water.",
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -369,7 +391,7 @@ private fun MeterCard(order: OrderDto?, loading: Boolean, onTrack: () -> Unit) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("KES ${order.total}", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text(Formats.kes(order.total), fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 ActionButton(text = "Track order", onClick = onTrack)
             }
         }
@@ -397,21 +419,23 @@ private fun VendorCard(vendor: VendorSummaryDto, onOpen: () -> Unit, onOrder: ()
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-                Text("⭐ ${"%.1f".format(vendor.avgRating)}", fontSize = 13.sp)
+                RatingBadge(vendor.avgRating, vendor.ratingCount)
             }
             Spacer(Modifier.height(6.dp))
             Text(
                 buildString {
-                    append("${"%.1f".format(vendor.distanceKm)} km")
-                    vendor.etaMinutes?.let { append(" · $it min") }
-                    append(" · ${vendor.ratingCount} ratings")
+                    append("${"%.1f".format(vendor.roadDistanceKm ?: vendor.distanceKm)} km away")
+                    vendor.etaMinutes?.let { append(" · about $it min") }
+                    val opens = Formats.hour(vendor.opensAt)
+                    val closes = Formats.hour(vendor.closesAt)
+                    if (opens != null && closes != null) append(" · $opens–$closes")
                 },
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(12.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("KES ${vendor.pricePer20l}", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text(Formats.kes(vendor.pricePer20l), fontSize = 22.sp, fontWeight = FontWeight.Bold)
                 Text(" / 20L", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.weight(1f))
                 ActionButton(text = "Order", onClick = onOrder)

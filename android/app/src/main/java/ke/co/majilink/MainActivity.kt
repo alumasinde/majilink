@@ -1,6 +1,12 @@
 package ke.co.majilink
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -24,7 +30,10 @@ import ke.co.majilink.data.SessionStore
 import ke.co.majilink.ui.gate.MaintenanceScreen
 import ke.co.majilink.ui.gate.ServerSettingsScreen
 import ke.co.majilink.ui.gate.UpdateScreen
+import ke.co.majilink.ui.navigation.DeepLinks
 import ke.co.majilink.ui.navigation.MajiNav
+import ke.co.majilink.ui.navigation.OrderLink
+import ke.co.majilink.ui.navigation.SessionScope
 import ke.co.majilink.ui.theme.MajiRole
 import ke.co.majilink.ui.theme.MajiTheme
 
@@ -34,12 +43,18 @@ import ke.co.majilink.ui.theme.MajiTheme
  */
 class MainActivity : FragmentActivity() {
 
+    private val notificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         SessionStore.init(applicationContext)
+        askForNotificationPermission()
+        readOrderLink(intent)
 
         setContent {
-            var role by remember {
+            val epoch = SessionStore.signedOutEpoch
+            var role by remember(epoch) {
                 mutableStateOf(
                     if (SessionStore.mode == "vendor" && SessionStore.hasVendorMode) {
                         MajiRole.Vendor
@@ -56,8 +71,10 @@ class MainActivity : FragmentActivity() {
                     when (gate) {
                         is Gate.Maintenance -> MaintenanceScreen(gate.message) { showServer = true }
                         is Gate.Update -> UpdateScreen(gate) { showServer = true }
-                        Gate.Ready -> key(SessionStore.signedOutEpoch) {
-                            MajiNav(role = role, onRoleChanged = { role = it })
+                        Gate.Ready -> key(epoch) {
+                            SessionScope {
+                                MajiNav(role = role, onRoleChanged = { role = it })
+                            }
                         }
                     }
 
@@ -76,5 +93,36 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        readOrderLink(intent)
+    }
+
+    /** A tapped order notification carries the order id; the nav graph opens it. */
+    private fun readOrderLink(intent: Intent?) {
+        val orderId = intent?.getStringExtra(EXTRA_ORDER_ID)?.toLongOrNull() ?: return
+        val type = intent.getStringExtra(EXTRA_TYPE).orEmpty()
+        val asVendor = type == "order_created" ||
+            (SessionStore.mode == "vendor" && SessionStore.hasVendorMode && type != "order_accepted")
+        DeepLinks.pending = OrderLink(orderId, asVendor && SessionStore.hasVendorMode)
+        intent.removeExtra(EXTRA_ORDER_ID)
+    }
+
+    /**
+     * Android 13+ blocks notifications until the user allows them; without this a
+     * vendor never hears a new order.
+     */
+    private fun askForNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!granted) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    companion object {
+        const val EXTRA_ORDER_ID = "order_id"
+        const val EXTRA_TYPE = "type"
     }
 }

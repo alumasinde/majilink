@@ -27,6 +27,7 @@ object SessionStore {
     private const val KEY_USER = "user_json"
     private const val KEY_MODE = "mode"
     private const val KEY_BIOMETRIC = "biometric_gate"
+    private const val KEY_PIN_SET = "pin_set"
 
     private lateinit var prefs: SharedPreferences
 
@@ -76,12 +77,23 @@ object SessionStore {
     val deviceName: String
         get() = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim()
 
+    /** True once this device has a quick-sign-in PIN on the server. */
+    var pinSet: Boolean
+        get() = prefs.getBoolean(KEY_PIN_SET, false)
+        set(value) = prefs.edit().putBoolean(KEY_PIN_SET, value).apply()
+
     fun save(payload: AuthPayload) {
         prefs.edit()
             .putString(KEY_ACCESS, payload.accessToken)
             .putString(KEY_REFRESH, payload.refreshToken)
             .putString(KEY_USER, ApiClient.gson.toJson(payload.user))
+            .putBoolean(KEY_PIN_SET, payload.device.pinSet)
             .apply()
+    }
+
+    fun saveUser(user: UserDto) {
+        prefs.edit().putString(KEY_USER, ApiClient.gson.toJson(user)).apply()
+        if (mode == "vendor" && user.modes.contains("vendor").not()) mode = "customer"
     }
 
     fun user(): UserDto? {
@@ -100,12 +112,25 @@ object SessionStore {
         get() = user()?.modes?.contains("vendor") == true
 
     /**
-     * Bumped when the server refuses to renew the session. The nav tree is keyed on
-     * this, so screens holding failed requests are discarded and the user is taken
-     * straight to sign-in instead of staring at 401 banners on every tab.
+     * Bumped whenever the signed-in user changes: sign-in, sign-out, or the server
+     * refusing to renew the session. The whole screen tree and its view models are
+     * keyed on this, so one user's orders and pins never show for the next user,
+     * and an expired session lands on the sign-in screen instead of 401 banners.
      */
     var signedOutEpoch by mutableIntStateOf(0)
         private set
+
+    /**
+     * Set while the app is locked behind the fingerprint gate. Cleared by a
+     * successful unlock for the rest of the process.
+     */
+    var unlocked: Boolean = false
+
+    /** Starts a fresh screen tree for the user that just signed in. */
+    fun beginSession() {
+        unlocked = true
+        signedOutEpoch++
+    }
 
     /** Drops the session but keeps the device identity, mode and biometric preference. */
     fun forceExpire() {
@@ -113,7 +138,14 @@ object SessionStore {
         signedOutEpoch++
     }
 
+    /**
+     * Explicit sign-out. The device id stays so the server keeps recognising this
+     * phone; the account details, PIN flag and biometric gate go with the user.
+     */
     fun clear() {
-        prefs.edit().clear().apply()
+        val device = deviceUid
+        prefs.edit().clear().putString(KEY_DEVICE, device).apply()
+        unlocked = false
+        signedOutEpoch++
     }
 }

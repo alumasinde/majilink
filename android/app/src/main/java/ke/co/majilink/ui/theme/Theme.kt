@@ -24,6 +24,7 @@ object MajiPalette {
     val AccentPressed = Color(0xFF24C079)
     val Danger = Color(0xFFFF6B6B)
     val Warning = Color(0xFFF5A623)
+    val Success = Color(0xFF2FBF71)
     val Text = Color(0xFF0B0F14)
     val LightBackground = Color(0xFFF8F9FA)
     val LightSurface = Color(0xFFFFFFFF)

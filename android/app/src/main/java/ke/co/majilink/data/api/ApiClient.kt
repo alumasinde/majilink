@@ -84,8 +84,9 @@ object ApiClient {
                 override fun authenticate(route: Route?, response: Response): Request? {
                     val path = response.request.url.encodedPath
                     // A rejected sign-in is a form error, not an expired session; retrying
-                    // it with old tokens would hide the real message.
-                    if (path.contains("/auth/")) return null
+                    // it with old tokens would hide the real message. Signed-in account
+                    // calls (/auth/me, /auth/devices, /auth/push-token) do refresh.
+                    if (SIGN_IN_PATHS.any { path.endsWith(it) || path.contains("$it/") }) return null
                     val sentToken = response.request.header("Authorization")?.removePrefix("Bearer ")
                     synchronized(this) {
                         val latest = SessionStore.accessToken
@@ -118,6 +119,16 @@ object ApiClient {
             .create(MajiApi::class.java)
     }
 
+    /** Unauthenticated endpoints: a 401 there is a wrong password or code, not an expired token. */
+    private val SIGN_IN_PATHS = listOf(
+        "/auth/login",
+        "/auth/register",
+        "/auth/refresh",
+        "/auth/otp",
+        "/auth/password",
+        "/auth/channels",
+    )
+
     private fun refreshBlocking(refreshToken: String): AuthPayload? {
         val body = """{"refresh_token":"$refreshToken","device_uid":"${SessionStore.deviceUid}"}"""
             .toRequestBody(jsonType)
@@ -128,9 +139,10 @@ object ApiClient {
         return try {
             OkHttpClient().newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
-                    // Only 4xx means the refresh token is dead. A 5xx or a proxy error is
-                    // an outage, and wiping the session would log the user out over it.
-                    if (response.code in 400..499) SessionStore.forceExpire()
+                    // Only 401/403 mean the refresh token is dead. A 426 (update required),
+                    // 429 (rate limited), 503 (maintenance) or a proxy error is not, and
+                    // wiping the session would log the user out over it.
+                    if (response.code == 401 || response.code == 403) SessionStore.forceExpire()
                     return null
                 }
                 val raw = response.body?.string().orEmpty()
