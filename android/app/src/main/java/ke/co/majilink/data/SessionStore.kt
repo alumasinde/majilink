@@ -31,6 +31,38 @@ object SessionStore {
 
     private lateinit var prefs: SharedPreferences
 
+    /*
+     * EncryptedSharedPreferences decrypts on every read, and these values are read
+     * on every request and many recompositions. Keep a write-through copy in memory.
+     */
+    private val memo = HashMap<String, Any?>()
+    private var userMemo: UserDto? = null
+    private var userLoaded = false
+
+    private fun str(key: String, default: String? = null): String? = synchronized(memo) {
+        if (memo.containsKey(key)) memo[key] as String? else prefs.getString(key, default).also { memo[key] = it }
+    }
+
+    private fun putStr(key: String, value: String?) {
+        synchronized(memo) { memo[key] = value }
+        prefs.edit().putString(key, value).apply()
+    }
+
+    private fun bool(key: String): Boolean = synchronized(memo) {
+        (memo[key] as Boolean?) ?: prefs.getBoolean(key, false).also { memo[key] = it }
+    }
+
+    private fun putBool(key: String, value: Boolean) {
+        synchronized(memo) { memo[key] = value }
+        prefs.edit().putBoolean(key, value).apply()
+    }
+
+    private fun forget(vararg keys: String) = synchronized(memo) {
+        keys.forEach { memo.remove(it) }
+        userMemo = null
+        userLoaded = false
+    }
+
     fun init(context: Context) {
         if (::prefs.isInitialized) return
         val masterKey = MasterKey.Builder(context.applicationContext)
@@ -46,31 +78,31 @@ object SessionStore {
     }
 
     var accessToken: String?
-        get() = prefs.getString(KEY_ACCESS, null)
-        set(value) = prefs.edit().putString(KEY_ACCESS, value).apply()
+        get() = str(KEY_ACCESS)
+        set(value) = putStr(KEY_ACCESS, value)
 
     var refreshToken: String?
-        get() = prefs.getString(KEY_REFRESH, null)
-        set(value) = prefs.edit().putString(KEY_REFRESH, value).apply()
+        get() = str(KEY_REFRESH)
+        set(value) = putStr(KEY_REFRESH, value)
 
     var identifier: String?
-        get() = prefs.getString(KEY_IDENTIFIER, null)
-        set(value) = prefs.edit().putString(KEY_IDENTIFIER, value).apply()
+        get() = str(KEY_IDENTIFIER)
+        set(value) = putStr(KEY_IDENTIFIER, value)
 
     var mode: String
-        get() = prefs.getString(KEY_MODE, "customer") ?: "customer"
-        set(value) = prefs.edit().putString(KEY_MODE, value).apply()
+        get() = str(KEY_MODE) ?: "customer"
+        set(value) = putStr(KEY_MODE, value)
 
     var biometricGate: Boolean
-        get() = prefs.getBoolean(KEY_BIOMETRIC, false)
-        set(value) = prefs.edit().putBoolean(KEY_BIOMETRIC, value).apply()
+        get() = bool(KEY_BIOMETRIC)
+        set(value) = putBool(KEY_BIOMETRIC, value)
 
     val deviceUid: String
         get() {
-            val existing = prefs.getString(KEY_DEVICE, null)
+            val existing = str(KEY_DEVICE)
             if (existing != null) return existing
             val generated = UUID.randomUUID().toString()
-            prefs.edit().putString(KEY_DEVICE, generated).apply()
+            putStr(KEY_DEVICE, generated)
             return generated
         }
 
@@ -79,10 +111,11 @@ object SessionStore {
 
     /** True once this device has a quick-sign-in PIN on the server. */
     var pinSet: Boolean
-        get() = prefs.getBoolean(KEY_PIN_SET, false)
-        set(value) = prefs.edit().putBoolean(KEY_PIN_SET, value).apply()
+        get() = bool(KEY_PIN_SET)
+        set(value) = putBool(KEY_PIN_SET, value)
 
     fun save(payload: AuthPayload) {
+        forget(KEY_ACCESS, KEY_REFRESH, KEY_USER, KEY_PIN_SET)
         prefs.edit()
             .putString(KEY_ACCESS, payload.accessToken)
             .putString(KEY_REFRESH, payload.refreshToken)
@@ -92,17 +125,23 @@ object SessionStore {
     }
 
     fun saveUser(user: UserDto) {
+        forget(KEY_USER)
         prefs.edit().putString(KEY_USER, ApiClient.gson.toJson(user)).apply()
         if (mode == "vendor" && user.modes.contains("vendor").not()) mode = "customer"
     }
 
-    fun user(): UserDto? {
-        val raw = prefs.getString(KEY_USER, null) ?: return null
-        return try {
-            ApiClient.gson.fromJson(raw, UserDto::class.java)
-        } catch (e: Exception) {
-            null
+    fun user(): UserDto? = synchronized(memo) {
+        if (userLoaded) return userMemo
+        val raw = prefs.getString(KEY_USER, null)
+        userMemo = raw?.let {
+            try {
+                ApiClient.gson.fromJson(it, UserDto::class.java)
+            } catch (e: Exception) {
+                null
+            }
         }
+        userLoaded = true
+        userMemo
     }
 
     val isLoggedIn: Boolean
@@ -134,6 +173,7 @@ object SessionStore {
 
     /** Drops the session but keeps the device identity, mode and biometric preference. */
     fun forceExpire() {
+        forget(KEY_ACCESS, KEY_REFRESH, KEY_USER)
         prefs.edit().remove(KEY_ACCESS).remove(KEY_REFRESH).remove(KEY_USER).apply()
         signedOutEpoch++
     }
@@ -144,6 +184,8 @@ object SessionStore {
      */
     fun clear() {
         val device = deviceUid
+        synchronized(memo) { memo.clear() }
+        forget()
         prefs.edit().clear().putString(KEY_DEVICE, device).apply()
         unlocked = false
         signedOutEpoch++

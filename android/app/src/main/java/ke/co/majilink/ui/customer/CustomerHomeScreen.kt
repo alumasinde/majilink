@@ -228,7 +228,7 @@ private fun HomeHeader(
             .clip(RoundedCornerShape(20.dp))
             .background(
                 Brush.horizontalGradient(
-                    listOf(Color(0xFF1E9E6A), Color(0xFF0F5C3D))
+                    listOf(Color(0xFF1F7FD1), Color(0xFF0D3F73))
                 )
             )
             .padding(horizontal = 16.dp, vertical = 14.dp)
@@ -321,13 +321,13 @@ private fun RadiusPicker(radiusKm: Double, maxRadiusKm: Double, onPick: (Double)
             Text(
                 "Within ${radiusKm.toInt()} km",
                 fontSize = 13.sp,
-                color = MajiPalette.Accent,
+                color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold
             )
             Icon(
                 Icons.Rounded.KeyboardArrowDown,
                 contentDescription = "Change radius",
-                tint = MajiPalette.Accent,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(16.dp)
             )
         }
@@ -352,13 +352,13 @@ private fun MeterCard(order: OrderDto?, activeCount: Int, loading: Boolean, onTr
             Box(
                 Modifier
                     .size(46.dp)
-                    .background(MajiPalette.Accent.copy(alpha = .14f), CircleShape),
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = .14f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     Icons.Rounded.WaterDrop,
                     contentDescription = null,
-                    tint = MajiPalette.Accent,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(26.dp)
                 )
             }

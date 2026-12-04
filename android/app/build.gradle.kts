@@ -1,4 +1,5 @@
 import java.net.URI
+import java.util.Properties
 
 plugins {
     id("com.android.application")
@@ -17,7 +18,10 @@ if (file("google-services.json").exists()) {
 }
 
 val productionApiBase = "https://majilink.co.ke/api/v1/"
-val debugApiBase = "http://10.0.2.2:8099/api/v1/"
+// Debug builds also talk to the live server, so an APK installed on a real phone
+// works out of the box. For the local dev server in the emulator, build with
+// -Pmajilink.apiBase=http://10.0.2.2:8099/api/v1/
+val debugApiBase = productionApiBase
 val apiBaseOverride = (project.findProperty("majilink.apiBase") as String?)?.trim().orEmpty()
 
 fun isLoopback(raw: String): Boolean {
@@ -51,8 +55,25 @@ android {
         vectorDrawables.useSupportLibrary = true
     }
 
+    // A release build is much faster than a debug one. Without a real keystore
+    // (keystore.properties next to settings.gradle.kts) it is signed with the
+    // debug key so it can still be installed for testing; never publish that APK.
+    val keystoreFile = rootProject.file("keystore.properties")
+    signingConfigs {
+        if (keystoreFile.exists()) {
+            val props = Properties().apply { keystoreFile.inputStream().use { load(it) } }
+            create("upload") {
+                storeFile = rootProject.file(props.getProperty("storeFile"))
+                storePassword = props.getProperty("storePassword")
+                keyAlias = props.getProperty("keyAlias")
+                keyPassword = props.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("upload") ?: signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -67,7 +88,7 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             buildConfigField("String", "API_BASE", "\"${apiBase("debug")}\"")
-            // The local dev server (10.0.2.2:8099) speaks plain HTTP.
+            // Allows the plain-HTTP local dev server when built with an override.
             manifestPlaceholders["usesCleartextTraffic"] = "true"
         }
     }

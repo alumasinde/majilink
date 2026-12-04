@@ -509,34 +509,8 @@ fun StepIndicator(
 
 @Composable
 fun ErrorBanner(message: String?, onDismiss: () -> Unit = {}) {
-    AnimatedVisibility(
-        visible = !message.isNullOrBlank(),
-        enter = fadeIn(tween(180)) + expandVertically(tween(200)),
-        exit = fadeOut(tween(120)) + shrinkVertically(tween(160))
-    ) {
-        Surface(
-            color = MaterialTheme.colorScheme.errorContainer,
-            contentColor = MaterialTheme.colorScheme.onErrorContainer,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 8.dp)
-        ) {
-            Row(
-                Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    message.orEmpty(),
-                    modifier = Modifier.weight(1f),
-                    fontSize = 14.sp
-                )
-                TextButton(onClick = onDismiss) {
-                    Text("Dismiss", color = MaterialTheme.colorScheme.onErrorContainer)
-                }
-            }
-        }
-    }
+    // One look for every error: same banner as the in-app messages.
+    MessageBanner(message?.takeIf { it.isNotBlank() }?.let { UiMessage(it) }, onDismiss)
 }
 
 @Composable
@@ -572,15 +546,15 @@ fun EmptyState(
         Box(
             Modifier
                 .size(104.dp)
-                .background(MajiPalette.Accent.copy(alpha = 0.10f), CircleShape)
-                .border(1.dp, MajiPalette.Accent.copy(alpha = 0.22f), CircleShape),
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f), CircleShape)
+                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.22f), CircleShape),
             contentAlignment = Alignment.Center
         ) {
             if (icon != null) {
                 Icon(
                     icon,
                     contentDescription = null,
-                    tint = MajiPalette.Accent,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(48.dp)
                 )
             }

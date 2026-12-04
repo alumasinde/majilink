@@ -66,8 +66,9 @@ object ApiClient {
     fun init(apiBase: String) {
         baseUrl = if (apiBase.endsWith("/")) apiBase else "$apiBase/"
         val client = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            // Fail fast on a dead connection so the user sees the error instead of a spinner.
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val token = SessionStore.accessToken
                 val request = chain.request().newBuilder()
@@ -178,7 +179,7 @@ object ApiClient {
             ApiException(
                 0,
                 "network",
-                "No connection. Check your data and try again."
+                "Can't reach MajiLink. Check your internet connection and try again."
             )
         )
     } catch (e: Exception) {

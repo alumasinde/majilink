@@ -53,17 +53,18 @@ val LocalMajiExtraColors = staticCompositionLocalOf {
     MajiExtraColors(action = MajiPalette.Accent, onAction = MajiPalette.OnAccent)
 }
 
-private val MajiDark = darkColorScheme(
-    primary = MajiPalette.Accent,
-    onPrimary = MajiPalette.OnAccent,
-    primaryContainer = Color(0xFF123D2C),
-    onPrimaryContainer = Color(0xFFA8F5CE),
-    secondary = MajiPalette.Accent,
-    onSecondary = MajiPalette.OnAccent,
-    secondaryContainer = Color(0xFF142B22),
-    onSecondaryContainer = Color(0xFFC6F7DE),
-    tertiary = MajiPalette.AccentDeep,
-    onTertiary = Color(0xFFE8FBF1),
+/** Customer mode: water blue. */
+private val CustomerDark = darkColorScheme(
+    primary = Color(0xFF4AB3FF),
+    onPrimary = Color(0xFF00213D),
+    primaryContainer = Color(0xFF0F2E4D),
+    onPrimaryContainer = Color(0xFFCDE6FF),
+    secondary = Color(0xFF5ED3E8),
+    onSecondary = Color(0xFF002A33),
+    secondaryContainer = Color(0xFF113844),
+    onSecondaryContainer = Color(0xFFC9F2FA),
+    tertiary = MajiPalette.Accent,
+    onTertiary = MajiPalette.OnAccent,
     background = MajiPalette.DarkBackground,
     onBackground = MajiPalette.DarkText,
     surface = MajiPalette.DarkSurface,
@@ -75,12 +76,26 @@ private val MajiDark = darkColorScheme(
     surfaceContainer = MajiPalette.DarkSurface,
     surfaceContainerHigh = MajiPalette.DarkSurfaceHigh,
     surfaceContainerHighest = MajiPalette.DarkSurfaceHighest,
-    outline = MajiPalette.DarkOutline,
-    outlineVariant = MajiPalette.DarkOutlineSoft,
+    outline = Color(0xFF3A4757),
+    outlineVariant = MajiPalette.DarkOutline,
     error = MajiPalette.Danger,
     onError = MajiPalette.Text,
     errorContainer = Color(0xFF3A1D20),
     onErrorContainer = Color(0xFFFFB4B4)
+)
+
+/** Vendor mode: green, so a vendor always knows which side of the app they are on. */
+private val VendorDark = CustomerDark.copy(
+    primary = MajiPalette.Accent,
+    onPrimary = MajiPalette.OnAccent,
+    primaryContainer = Color(0xFF123D2C),
+    onPrimaryContainer = Color(0xFFA8F5CE),
+    secondary = Color(0xFF7FE3B3),
+    onSecondary = MajiPalette.OnAccent,
+    secondaryContainer = Color(0xFF142B22),
+    onSecondaryContainer = Color(0xFFC6F7DE),
+    tertiary = Color(0xFF4AB3FF),
+    onTertiary = Color(0xFF00213D)
 )
 
 private val MajiTypography = Typography(
@@ -100,23 +115,24 @@ private val MajiShapes = Shapes(
 )
 
 /**
- * One theme entry point. The app ships a single dark green look for both
- * customer and vendor modes; the role only swaps the navigation and screens.
+ * One theme entry point. Customer mode is water blue and vendor mode is green;
+ * everything else (surfaces, type, shapes) is shared.
  */
 @Composable
 fun MajiTheme(
     role: MajiRole = MajiRole.Customer,
     content: @Composable () -> Unit
 ) {
+    val scheme = if (role == MajiRole.Vendor) VendorDark else CustomerDark
     CompositionLocalProvider(
         LocalMajiRole provides role,
         LocalMajiExtraColors provides MajiExtraColors(
-            action = MajiPalette.Accent,
-            onAction = MajiPalette.OnAccent
+            action = scheme.primary,
+            onAction = scheme.onPrimary
         )
     ) {
         MaterialTheme(
-            colorScheme = MajiDark,
+            colorScheme = scheme,
             typography = MajiTypography,
             shapes = MajiShapes,
             content = content

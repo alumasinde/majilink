@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -88,7 +89,9 @@ fun MessageBanner(message: UiMessage?, onDismiss: () -> Unit) {
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(message?.text.orEmpty(), modifier = Modifier.weight(1f), fontSize = 14.sp)
-                TextButton(onClick = onDismiss) { Text(if (isError) "Dismiss" else "OK") }
+                IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Rounded.Close, contentDescription = "Dismiss", modifier = Modifier.size(18.dp))
+                }
             }
         }
     }
