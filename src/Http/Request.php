@@ -109,13 +109,27 @@ final class Request
         return null;
     }
 
+    /**
+     * The client address. X-Forwarded-For is only honoured when the direct peer
+     * is a proxy listed in TRUSTED_PROXIES; otherwise any caller could pick a
+     * fresh "IP" per request and walk straight past every rate limit.
+     */
     public function ip(): string
     {
-        $forwarded = $this->header('x-forwarded-for');
-        if ($forwarded) {
-            return trim(explode(',', $forwarded)[0]);
+        $remote = (string) ($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
+        $trusted = (array) \MajiLink\Support\Config::get('trusted_proxies', []);
+        if ($trusted === [] || !in_array($remote, $trusted, true)) {
+            return $remote;
         }
-        return $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';
+        $forwarded = (string) ($this->header('x-forwarded-for') ?? '');
+        // Walk right to left and return the first hop that is not one of our proxies.
+        $hops = array_reverse(array_filter(array_map('trim', explode(',', $forwarded))));
+        foreach ($hops as $hop) {
+            if (!in_array($hop, $trusted, true) && filter_var($hop, FILTER_VALIDATE_IP) !== false) {
+                return $hop;
+            }
+        }
+        return $remote;
     }
 
     public function file(string $key): ?array

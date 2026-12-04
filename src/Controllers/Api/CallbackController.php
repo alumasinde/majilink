@@ -11,6 +11,7 @@ final class CallbackController
 {
     public function mpesa(Request $request): void
     {
-        Response::ok((new PaymentService())->handleCallback($request->data()));
+        $key = $request->query('key');
+        Response::ok((new PaymentService())->handleCallback($request->data(), is_string($key) ? $key : null));
     }
 }

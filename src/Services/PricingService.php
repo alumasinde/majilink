@@ -32,7 +32,9 @@ final class PricingService
         $baseFee = Money::cents($this->settings->float('delivery_base_fee', 0));
         $perKm = Money::cents($this->settings->float('delivery_fee_per_km', 0));
         $distance = Geo::distanceKm((float) $vendor['base_lat'], (float) $vendor['base_lng'], $deliveryLat, $deliveryLng);
-        $deliveryFee = $baseFee + (int) round($perKm * $distance);
+        // M-Pesa only moves whole shillings, so the delivery fee (and with it the
+        // total the customer is asked to pay) is rounded up to the next shilling.
+        $deliveryFee = (int) (ceil(($baseFee + $perKm * $distance) / 100) * 100);
 
         $total = $subtotal + $deliveryFee;
         $commission = Money::percentOf($subtotal, $this->settings->float('commission_percent', 0));

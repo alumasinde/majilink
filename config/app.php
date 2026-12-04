@@ -20,12 +20,29 @@ if ($env === 'production' && $isLoopback) {
     $url = $productionUrl;
 }
 
+$isProduction = $env === 'production';
+
+// Every token and encrypted value is keyed on APP_KEY. An empty key, or the
+// placeholder shipped in .env.example, would let anyone mint an admin token.
+$appKey = (string) Env::get('APP_KEY', '');
+if ($appKey === '') {
+    throw new RuntimeException('APP_KEY is not set. Generate one with: php -r "echo bin2hex(random_bytes(32));"');
+}
+if ($isProduction && (strlen($appKey) < 32 || str_starts_with($appKey, 'change-me'))) {
+    throw new RuntimeException('APP_KEY is too weak for production. Use at least 32 random characters.');
+}
+
+// Proxies whose X-Forwarded-For header is trusted (comma-separated IPs).
+// Leave empty when PHP talks to clients directly.
+$trustedProxies = array_values(array_filter(array_map('trim', explode(',', (string) Env::get('TRUSTED_PROXIES', '')))));
+
 return [
     'env'          => $env,
     'debug'        => Env::bool('APP_DEBUG', false),
     'name'         => 'MajiLink',
     'url'          => rtrim($url, '/'),
-    'key'          => Env::get('APP_KEY', ''),
+    'key'          => $appKey,
+    'trusted_proxies' => $trustedProxies,
     'access_ttl'   => 900,          // 15 minutes
     'refresh_ttl'  => 2592000,      // 30 days
     'timezone'     => 'UTC',
@@ -41,7 +58,9 @@ return [
     'cache_dir'     => BASE_PATH . '/storage/cache',
     'mail_from'     => Env::get('MAIL_FROM', 'no-reply@majilink.co.ke'),
     'mail_from_name'=> Env::get('MAIL_FROM_NAME', 'MajiLink'),
-    'otp_dev_expose'=> Env::bool('OTP_DEV_EXPOSE', false),
+    // Returning OTP codes in API responses is a development aid only; it is
+    // forced off in production whatever .env says.
+    'otp_dev_expose'=> !$isProduction && Env::bool('OTP_DEV_EXPOSE', false),
     'routing_url'   => Env::get('ROUTING_URL', 'https://router.project-osrm.org'),
     'mpesa' => [
         'env'             => Env::get('MPESA_ENV', 'sandbox'),
@@ -50,7 +69,10 @@ return [
         'shortcode'       => Env::get('MPESA_SHORTCODE', ''),
         'passkey'         => Env::get('MPESA_PASSKEY', ''),
         'callback_url'    => Env::get('MPESA_CALLBACK_URL', ''),
-        'simulate'        => Env::bool('MPESA_SIMULATE', false),
+        // Shared secret appended to the callback URL; callbacks without it are rejected.
+        'callback_secret' => Env::get('MPESA_CALLBACK_SECRET', ''),
+        // Simulated payments are never allowed in production.
+        'simulate'        => !$isProduction && Env::bool('MPESA_SIMULATE', false),
     ],
     'fcm' => [
         'project_id' => Env::get('FCM_PROJECT_ID', ''),

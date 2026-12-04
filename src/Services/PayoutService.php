@@ -23,19 +23,22 @@ final class PayoutService
             'amount' => 'required|numeric|min:1',
         ]);
         $amount = Money::cents($input['amount']);
-        $summary = $this->wallet->summary($vendorId);
-        $available = Money::cents($summary['available']);
-        if ($amount > $available) {
-            throw HttpException::validation(['amount' => 'You can request up to KES ' . $summary['available'] . '.']);
-        }
         $requestedId = (int) Db::value('SELECT id FROM payout_statuses WHERE name = ?', ['Requested']);
 
-        $id = Db::insert('payouts', [
-            'vendor_id'    => $vendorId,
-            'amount'       => Money::decimal($amount),
-            'status_id'    => $requestedId,
-            'requested_at' => gmdate('Y-m-d H:i:s'),
-        ]);
+        // The wallet row stays locked from the balance check to the insert, so two
+        // requests sent together cannot both spend the same balance.
+        $id = Db::transaction(function () use ($vendorId, $amount, $requestedId): int {
+            $available = $this->wallet->lockBalanceCents($vendorId) - $this->wallet->pendingPayoutsCents($vendorId);
+            if ($amount > $available) {
+                throw HttpException::validation(['amount' => 'You can request up to KES ' . Money::decimal(max(0, $available)) . '.']);
+            }
+            return Db::insert('payouts', [
+                'vendor_id'    => $vendorId,
+                'amount'       => Money::decimal($amount),
+                'status_id'    => $requestedId,
+                'requested_at' => gmdate('Y-m-d H:i:s'),
+            ]);
+        });
         $this->audit->record(null, 'payouts.request', 'payouts', $id, ['vendor_id' => $vendorId, 'amount' => Money::decimal($amount)]);
 
         return $this->find($id);
@@ -90,7 +93,11 @@ final class PayoutService
             throw HttpException::conflict('Only requested payouts can be approved.');
         }
         $approvedId = (int) Db::value('SELECT id FROM payout_statuses WHERE name = ?', ['Approved']);
-        Db::update('payouts', ['status_id' => $approvedId, 'processed_by' => $adminId], 'id = ?', [$payoutId]);
+        $requestedId = (int) Db::value('SELECT id FROM payout_statuses WHERE name = ?', ['Requested']);
+        $changed = Db::update('payouts', ['status_id' => $approvedId, 'processed_by' => $adminId], 'id = ? AND status_id = ?', [$payoutId, $requestedId]);
+        if ($changed !== 1) {
+            throw HttpException::conflict('This payout was already processed.');
+        }
         $this->audit->record($adminId, 'payouts.approve', 'payouts', $payoutId, [], $ip);
     }
 
@@ -104,11 +111,14 @@ final class PayoutService
             throw HttpException::conflict('This payout cannot be rejected.');
         }
         $rejectedId = (int) Db::value('SELECT id FROM payout_statuses WHERE name = ?', ['Rejected']);
-        Db::update('payouts', [
+        $changed = Db::update('payouts', [
             'status_id'    => $rejectedId,
             'processed_by' => $adminId,
             'processed_at' => gmdate('Y-m-d H:i:s'),
-        ], 'id = ?', [$payoutId]);
+        ], "id = ? AND status_id IN (SELECT id FROM payout_statuses WHERE name IN ('Requested', 'Approved'))", [$payoutId]);
+        if ($changed !== 1) {
+            throw HttpException::conflict('This payout was already processed.');
+        }
 
         $vendorUser = Db::value('SELECT user_id FROM vendors WHERE id = ?', [$payout['vendor_id']]);
         if ($vendorUser !== null) {
@@ -128,15 +138,25 @@ final class PayoutService
             throw HttpException::validation(['mpesa_receipt' => 'Enter the M-Pesa receipt number.']);
         }
         $paidId = (int) Db::value('SELECT id FROM payout_statuses WHERE name = ?', ['Paid']);
+        $approvedId = (int) Db::value('SELECT id FROM payout_statuses WHERE name = ?', ['Approved']);
         $amountCents = Money::cents($payout['amount']);
 
-        Db::transaction(function () use ($payout, $paidId, $adminId, $receipt, $amountCents): void {
-            Db::update('payouts', [
+        Db::transaction(function () use ($payout, $paidId, $approvedId, $adminId, $receipt, $amountCents): void {
+            // Refunds since the request may have shrunk the balance; never pay out
+            // more than the wallet holds.
+            if ($this->wallet->lockBalanceCents((int) $payout['vendor_id']) < $amountCents) {
+                throw HttpException::conflict('The vendor wallet no longer covers this payout. Reject it and ask the vendor to request again.');
+            }
+            // Conditional update: a double-submitted form cannot debit twice.
+            $changed = Db::update('payouts', [
                 'status_id'    => $paidId,
                 'mpesa_receipt'=> $receipt,
                 'processed_by' => $adminId,
                 'processed_at' => gmdate('Y-m-d H:i:s'),
-            ], 'id = ?', [$payout['id']]);
+            ], 'id = ? AND status_id = ?', [$payout['id'], $approvedId]);
+            if ($changed !== 1) {
+                throw HttpException::conflict('This payout was already processed.');
+            }
             $this->wallet->debit(
                 (int) $payout['vendor_id'],
                 'Payout',

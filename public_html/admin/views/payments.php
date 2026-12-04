@@ -55,14 +55,19 @@ $methods = Db::all('SELECT name FROM payment_methods ORDER BY id');
                     <td><?= e($row['business_name']) ?></td>
                     <td><?= e($row['method']) ?></td>
                     <td class="num"><?= e(money($row['amount'])) ?></td>
-                    <td><?= chip($row['status']) ?></td>
+                    <td>
+                        <?= chip($row['status']) ?>
+                        <?php if ($row['status'] === 'Paid' && in_array($row['order_status'], ['Cancelled', 'Declined', 'Expired'], true)): ?>
+                            <br><small><strong>Refund needed</strong> (order <?= e(strtolower($row['order_status'])) ?>)</small>
+                        <?php endif; ?>
+                    </td>
                     <td>
                         <?= e($row['mpesa_receipt'] ?? '—') ?><br>
                         <small><?= e($row['mpesa_checkout_request_id'] ?? '') ?></small>
                     </td>
                     <td>
                         <div class="actions">
-                            <?php if (in_array($row['status'], ['Failed', 'Pending', 'Unpaid'], true)): ?>
+                            <?php if (can('payments.manage') && $row['method'] === 'M-Pesa' && in_array($row['status'], ['Failed', 'Pending', 'Unpaid'], true)): ?>
                                 <form method="post" action="<?= e(admin_url('payments')) ?>">
                                     <?= csrf_field() ?>
                                     <input type="hidden" name="action" value="payment_mark_paid">
@@ -72,8 +77,8 @@ $methods = Db::all('SELECT name FROM payment_methods ORDER BY id');
                                     <button class="btn btn-sm" type="submit">Mark paid</button>
                                 </form>
                             <?php endif; ?>
-                            <?php if ($row['status'] === 'Paid'): ?>
-                                <form method="post" action="<?= e(admin_url('payments')) ?>" onsubmit="return confirm('Refund this payment and debit the vendor wallet?')">
+                            <?php if (can('payments.manage') && $row['method'] === 'M-Pesa' && $row['status'] === 'Paid'): ?>
+                                <form method="post" action="<?= e(admin_url('payments')) ?>" onsubmit="return confirm('Record a refund? The vendor gives back what they were credited. You must still send the money back from the M-Pesa portal.')">
                                     <?= csrf_field() ?>
                                     <input type="hidden" name="action" value="payment_refund">
                                     <input type="hidden" name="id" value="<?= (int) $row['id'] ?>">

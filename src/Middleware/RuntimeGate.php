@@ -26,6 +26,11 @@ final class RuntimeGate
         if (!str_starts_with($path, '/api/v1/') || in_array($path, self::EXEMPT, true)) {
             return;
         }
+        // Payment providers must always reach us, or money paid during a
+        // maintenance window is never recorded.
+        if (str_starts_with($path, '/api/v1/callbacks/')) {
+            return;
+        }
 
         $settings ??= new SettingsService();
 

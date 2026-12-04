@@ -11,8 +11,10 @@ use MajiLink\Support\Money;
 use MajiLink\Tests\Support\MajiTestCase;
 
 /**
- * Money out of the vendor wallet: cash earnings less commission, and payouts that
- * can never exceed what is actually available.
+ * Money in and out of the vendor wallet. Cash orders: the vendor keeps the cash,
+ * so the wallet only records the commission owed. M-Pesa orders: the platform
+ * holds the money and credits the vendor the total less commission on delivery.
+ * Payouts can never exceed what is actually available.
  */
 final class WalletPayoutTest extends MajiTestCase
 {
@@ -26,6 +28,17 @@ final class WalletPayoutTest extends MajiTestCase
 
     private function deliverCashOrder(int $quantity = 2): int
     {
+        return $this->deliverOrder('Cash', $quantity);
+    }
+
+    /** An M-Pesa order whose payment is confirmed before delivery. */
+    private function deliverPaidMpesaOrder(int $quantity = 2): int
+    {
+        return $this->deliverOrder('M-Pesa', $quantity, true);
+    }
+
+    private function deliverOrder(string $method, int $quantity, bool $paid = false): int
+    {
         $customer = $this->createUser('customer');
         $location = $this->createLocation(
             (int) $customer['id'],
@@ -38,8 +51,11 @@ final class WalletPayoutTest extends MajiTestCase
             'vendor_id'      => (int) $this->vendor['id'],
             'location_id'    => (int) $location['id'],
             'quantity'       => $quantity,
-            'payment_method' => 'Cash',
+            'payment_method' => $method,
         ]);
+        if ($paid) {
+            Db::update('payments', ['status_id' => $this->lookup('payment_statuses', 'Paid')], 'order_id = ?', [$order['id']]);
+        }
         $orders->accept((int) $this->vendor['id'], (int) $order['id']);
         $orders->markDelivered((int) $this->vendor['id'], (int) $order['id']);
 
@@ -54,15 +70,34 @@ final class WalletPayoutTest extends MajiTestCase
         $this->assertSame([], $wallet->transactions((int) $this->vendor['id']));
     }
 
-    public function testCashDeliveryLeavesNetOfCommissionInTheWallet(): void
+    public function testCashDeliveryOnlyRecordsTheCommissionOwed(): void
     {
-        $this->deliverCashOrder(2); // 2 x 60.00 + 50.00 delivery = 170.00, 12.00 commission
+        $orderId = $this->deliverCashOrder(2); // 2 x 60.00 + 50.00 delivery = 170.00, 12.00 commission
+
+        $this->assertSame(-1200, (new WalletService())->balanceCents((int) $this->vendor['id']));
+        $this->assertSame('Paid', Db::value(
+            'SELECT ps.name FROM payments p JOIN payment_statuses ps ON ps.id = p.status_id WHERE p.order_id = ?',
+            [$orderId]
+        ));
+    }
+
+    public function testPaidMpesaDeliveryCreditsTheTotalLessCommission(): void
+    {
+        $this->deliverPaidMpesaOrder(2);
 
         $this->assertSame(15800, (new WalletService())->balanceCents((int) $this->vendor['id']));
     }
 
+    public function testUnpaidMpesaDeliveryCreditsNothing(): void
+    {
+        $this->deliverOrder('M-Pesa', 2);
+
+        $this->assertSame(0, (new WalletService())->balanceCents((int) $this->vendor['id']));
+    }
+
     public function testLedgerRecordsRunningBalance(): void
     {
+        $this->deliverPaidMpesaOrder(2);
         $this->deliverCashOrder(2);
 
         $rows = Db::all(
@@ -74,39 +109,46 @@ final class WalletPayoutTest extends MajiTestCase
 
         $this->assertCount(2, $rows);
         $this->assertSame('Order earning', $rows[0]['name']);
-        $this->assertSame('170.00', $rows[0]['amount']);
-        $this->assertSame('170.00', $rows[0]['balance_after']);
+        $this->assertSame('158.00', $rows[0]['amount']);
+        $this->assertSame('158.00', $rows[0]['balance_after']);
         $this->assertSame('Commission', $rows[1]['name']);
         $this->assertSame('-12.00', $rows[1]['amount']);
-        $this->assertSame('158.00', $rows[1]['balance_after']);
+        $this->assertSame('146.00', $rows[1]['balance_after']);
     }
 
     public function testEarningsSummaryIsScopedToTheVendor(): void
     {
+        $this->deliverPaidMpesaOrder(2);
         $this->deliverCashOrder(2);
         $other = $this->createVendor();
 
         $wallet = new WalletService();
         $summary = $wallet->summary((int) $this->vendor['id']);
 
-        $this->assertSame('158.00', $summary['balance']);
-        $this->assertSame('170.00', $summary['earned_today']);
-        $this->assertSame('170.00', $summary['earned_week']);
+        $this->assertSame('146.00', $summary['balance']);
+        // What the vendor kept from both orders: 2 x (170.00 - 12.00).
+        $this->assertSame('316.00', $summary['earned_today']);
+        $this->assertSame('316.00', $summary['earned_week']);
         $this->assertSame(0, $wallet->balanceCents((int) $other['id']));
     }
 
-    public function testDuplicateCreditGuardRecognisesAnAlreadyCreditedOrder(): void
+    public function testAnOrderCanOnlyBeCreditedOnce(): void
     {
-        $orderId = $this->deliverCashOrder(1);
+        $orderId = $this->deliverPaidMpesaOrder(1);
         $wallet = new WalletService();
+        $order = Db::one('SELECT * FROM orders WHERE id = ?', [$orderId]);
 
         $this->assertTrue($wallet->hasEntry((int) $this->vendor['id'], $orderId, 'Order earning'));
         $this->assertFalse($wallet->hasEntry((int) $this->vendor['id'], $orderId, 'Refund'));
+
+        $before = $wallet->balanceCents((int) $this->vendor['id']);
+        $this->assertFalse($wallet->creditOrderEarning($order));
+        $this->assertSame($before, $wallet->balanceCents((int) $this->vendor['id']));
     }
 
     public function testPayoutWithinTheBalanceIsCreatedAsRequested(): void
     {
-        $this->deliverCashOrder(2);
+        $this->deliverPaidMpesaOrder(2);
 
         $payout = (new PayoutService())->request((int) $this->vendor['id'], ['amount' => '100.00']);
 
@@ -116,7 +158,7 @@ final class WalletPayoutTest extends MajiTestCase
 
     public function testPayoutCannotExceedTheAvailableBalance(): void
     {
-        $this->deliverCashOrder(2);
+        $this->deliverPaidMpesaOrder(2);
 
         $error = $this->assertHttpStatus(
             422,
@@ -129,7 +171,7 @@ final class WalletPayoutTest extends MajiTestCase
 
     public function testPendingPayoutsReduceWhatIsAvailable(): void
     {
-        $this->deliverCashOrder(2);
+        $this->deliverPaidMpesaOrder(2);
         $payouts = new PayoutService();
         $payouts->request((int) $this->vendor['id'], ['amount' => '100.00']);
 
@@ -146,7 +188,7 @@ final class WalletPayoutTest extends MajiTestCase
 
     public function testPayoutRequiresAPositiveAmount(): void
     {
-        $this->deliverCashOrder(1);
+        $this->deliverPaidMpesaOrder(1);
 
         $this->assertHttpStatus(422, fn () => (new PayoutService())->request((int) $this->vendor['id'], ['amount' => '0']));
         $this->assertHttpStatus(422, fn () => (new PayoutService())->request((int) $this->vendor['id'], ['amount' => '-5']));
@@ -160,7 +202,7 @@ final class WalletPayoutTest extends MajiTestCase
 
     public function testPayoutListIsScopedToTheVendor(): void
     {
-        $this->deliverCashOrder(2);
+        $this->deliverPaidMpesaOrder(2);
         $other = $this->createVendor();
 
         $payouts = new PayoutService();
@@ -172,7 +214,7 @@ final class WalletPayoutTest extends MajiTestCase
 
     public function testMoneyNeverLandsInTheWrongWallet(): void
     {
-        $orderId = $this->deliverCashOrder(2);
+        $orderId = $this->deliverPaidMpesaOrder(2);
         $other = $this->createVendor();
 
         $otherEntries = (int) Db::value(
@@ -185,5 +227,27 @@ final class WalletPayoutTest extends MajiTestCase
             Money::decimal(15800),
             Money::decimal((new WalletService())->balanceCents((int) $this->vendor['id']))
         );
+    }
+
+    public function testCashCommissionOwedBlocksPayouts(): void
+    {
+        $this->deliverCashOrder(2);
+
+        $this->assertSame('0.00', (new WalletService())->summary((int) $this->vendor['id'])['available']);
+        $this->assertHttpStatus(422, fn () => (new PayoutService())->request((int) $this->vendor['id'], ['amount' => '1']));
+    }
+
+    public function testPayoutIsNotPaidTwice(): void
+    {
+        $this->deliverPaidMpesaOrder(2);
+        $admin = $this->createUser('admin');
+        $payouts = new PayoutService();
+        $payout = $payouts->request((int) $this->vendor['id'], ['amount' => '100.00']);
+        $payouts->approve((int) $payout['id'], (int) $admin['id']);
+        $payouts->markPaid((int) $payout['id'], (int) $admin['id'], 'RCPT1');
+
+        $this->assertHttpStatus(409, fn () => $payouts->markPaid((int) $payout['id'], (int) $admin['id'], 'RCPT1'));
+        $this->assertHttpStatus(409, fn () => $payouts->reject((int) $payout['id'], (int) $admin['id'], 'late'));
+        $this->assertSame(5800, (new WalletService())->balanceCents((int) $this->vendor['id']));
     }
 }

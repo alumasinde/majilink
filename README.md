@@ -131,12 +131,23 @@ columns, so existing databases upgrade in place with `php database/migrate.php`.
 * Order lifecycle: a single transition map; anything else returns 409. Pending orders expire
   after `order_expiry_minutes` (cron).
 * Money: integer-cent arithmetic, `DECIMAL(10,2)` storage, commission stored on the order.
-  Cash delivery credits earnings and debits commission; M-Pesa callback credits net earnings once
-  (idempotent by `CheckoutRequestID`).
+  Cash orders: the vendor keeps the cash, so delivery only debits the commission they owe (the
+  wallet can go negative and blocks payouts until settled). M-Pesa orders: the vendor is credited
+  the total less commission once the order is both paid and delivered, whichever happens last.
+  A unique key on `(vendor, order, type)` makes every ledger entry once-only. A payment that lands
+  on a cancelled, declined or expired order is never credited and shows "Refund needed" in Admin →
+  Payments. Refunds take back exactly what the vendor was credited; the money itself is returned
+  from the M-Pesa portal.
+* M-Pesa callbacks must carry `?key=<MPESA_CALLBACK_SECRET>` (added to the callback URL
+  automatically) and the full amount; every STK prompt is kept in `mpesa_requests`, so a retry
+  never orphans an earlier prompt. Cron asks Daraja about prompts whose callback never came.
 * Privacy before acceptance: the vendor sees only first name, quantity, total and an approximate
   distance. The exact pin, alias and phone unlock on acceptance.
 * Payouts: requested against the available balance (balance minus open payouts), approved, then
-  marked paid with the M-Pesa receipt, which debits the wallet.
+  marked paid with the M-Pesa receipt, which debits the wallet. The wallet row is locked during
+  the check, so concurrent requests cannot overdraw it.
+* Marking payments paid and refunding need `payments.manage` (admin only); `payments.view`
+  (support) is read-only.
 * Verification channels: a channel cannot be enabled until a test send succeeds, and the last
   enabled channel cannot be disabled. Provider config is encrypted with libsodium.
 
@@ -174,8 +185,8 @@ use the straight-line estimate) and no push (FCM is unconfigured).
 * **Vendor matching** — approved + online + fresh heartbeat, customer radius clamped to the
   maximum, the vendor's own delivery radius, opening hours including windows that cross midnight,
   distance ordering and ETA.
-* **Wallet and payouts** — cash earnings less commission, running ledger balance, duplicate-credit
-  guard, payouts capped at the available balance, and per-vendor isolation.
+* **Wallet and payouts** — cash orders debit commission only, M-Pesa orders credit net on paid +
+  delivered, running ledger balance, once-only ledger entries, payouts capped at the available balance, and per-vendor isolation.
 * **App contract** — snake_case JSON parsed with the production Gson, unknown fields ignored
   (additive backend columns), error envelopes mapped to field errors, network failures reported as
   such, and the `app_update_required` code surviving the mapping.
@@ -216,10 +227,14 @@ for the domain and `www` after DNS and the document root are correct.
 which is what `public_html/router.php` does for `php -S` — without it the `/api/v1/...` URLs 404 in
 production, and the admin portal, landing page and assets keep being served directly because the
 rule skips existing files. Set `APP_URL` to `https://majilink.co.ke`, `api_base_url` in Admin →
-Settings to `https://majilink.co.ke/api/v1/`, `OTP_DEV_EXPOSE=0`, `MPESA_SIMULATE=0`, point
-`MPESA_CALLBACK_URL` at `https://majilink.co.ke/api/v1/callbacks/mpesa`, and give `storage/logs`,
+Settings to `https://majilink.co.ke/api/v1/`, point `MPESA_CALLBACK_URL` at
+`https://majilink.co.ke/api/v1/callbacks/mpesa`, set a long random `MPESA_CALLBACK_SECRET` (STK
+pushes are refused without one), set `TRUSTED_PROXIES` if PHP sits behind a load balancer, and give
+`storage/logs`,
 `storage/cache` and `storage/uploads` write permission. With `APP_ENV=production`, loopback
-`APP_URL`/`api_base_url` values are ignored and the live origin is used instead.
+`APP_URL`/`api_base_url` values are ignored and the live origin is used instead. Production also
+refuses to boot with a missing, short or placeholder `APP_KEY`, and forces `OTP_DEV_EXPOSE` and
+`MPESA_SIMULATE` off whatever `.env` says.
 
 ### First deploy: schema and reference data
 
@@ -285,9 +300,10 @@ cd android
   licence condition.
 * GPS still uses Google Play Services' fused location provider (free, unrelated to Maps billing),
   and the Navigate button hands off to the phone's map app.
-* Push needs a Firebase project: drop `google-services.json` into `android/app/` and apply the
-  Google services plugin. Without it the app runs; notifications are still stored server-side and
-  readable in-app.
+* Push needs a Firebase project: drop `google-services.json` into `android/app/` (register both
+  `ke.co.majilink` and `ke.co.majilink.debug`); the Google services plugin is applied automatically
+  when the file exists. The app registers its push token after every sign-in and on each start.
+  Without it the app runs; notifications are still stored server-side and readable in-app.
 
 ### Point the app at your laptop (LAN, no emulator)
 

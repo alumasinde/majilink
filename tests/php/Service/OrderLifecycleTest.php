@@ -283,18 +283,30 @@ final class OrderLifecycleTest extends MajiTestCase
         $this->assertHttpStatus(409, fn () => $this->place(1));
     }
 
-    public function testCashDeliveryCreditsGrossThenDebitsCommission(): void
+    public function testCashDeliveryOnlyDebitsTheCommission(): void
     {
         $order = $this->place(2);
         $this->orders->accept((int) $this->vendor['id'], (int) $order['id']);
         $this->orders->markDelivered((int) $this->vendor['id'], (int) $order['id']);
 
         $wallet = new WalletService();
-        $this->assertSame(15800, $wallet->balanceCents((int) $this->vendor['id'])); // 170.00 - 12.00
+        // The vendor collected 170.00 in cash and owes 12.00 commission.
+        $this->assertSame(-1200, $wallet->balanceCents((int) $this->vendor['id']));
 
         $types = array_column($wallet->transactions((int) $this->vendor['id']), 'type');
-        $this->assertContains('Order earning', $types);
-        $this->assertContains('Commission', $types);
+        $this->assertSame(['Commission'], $types);
+    }
+
+    public function testAnOrderCannotBeDeliveredTwice(): void
+    {
+        $order = $this->place(2);
+        $this->orders->accept((int) $this->vendor['id'], (int) $order['id']);
+        $stale = $this->orders->row((int) $order['id']);
+        $this->orders->markDelivered((int) $this->vendor['id'], (int) $order['id']);
+
+        $this->assertHttpStatus(409, fn () => $this->orders->markDelivered((int) $this->vendor['id'], (int) $order['id']));
+        $this->assertSame(1, (int) Db::value('SELECT COUNT(*) FROM wallet_transactions WHERE order_id = ?', [$order['id']]));
+        $this->assertSame('Accepted', $stale['status_name']);
     }
 
     public function testAdminOverrideNeedsAReasonAndIsAudited(): void

@@ -192,6 +192,10 @@ final class VendorService
             if (in_array($status, ['Pending', 'Approved'], true)) {
                 throw HttpException::conflict('You already have a ' . strtolower($status) . ' application.');
             }
+            if ($status === 'Suspended') {
+                // Re-applying would put a suspended shop back in the review queue.
+                throw HttpException::conflict('Your shop is suspended. Contact support to have it reviewed.');
+            }
         }
 
         $payload = [
@@ -414,6 +418,34 @@ final class VendorService
 
         (new AuditService())->record($adminId, 'vendors.review.' . $decision, 'vendors', $vendorId, ['reason' => $reason], $ip);
         return ['id' => $vendorId, 'status' => $decision === 'approve' ? 'Approved' : 'Rejected'];
+    }
+
+    /**
+     * A vendor who may still look after work they already have: approved, or any
+     * vendor that has taken orders before (a shop under re-review after moving its
+     * pin, suspended, or rejected on re-review). They can finish accepted orders,
+     * see their wallet and withdraw what they earned, but only an approved vendor
+     * can go online or accept new orders (requireApprovedVendor).
+     */
+    public function requireVendorAccount(int $userId): array
+    {
+        $vendor = Db::one(
+            'SELECT v.*, s.name AS status FROM vendors v
+             JOIN vendor_application_statuses s ON s.id = v.application_status_id
+             WHERE v.user_id = ?',
+            [$userId]
+        );
+        if ($vendor === null) {
+            throw HttpException::forbidden('You do not have a vendor account.');
+        }
+        if ($vendor['status'] === 'Approved') {
+            return $vendor;
+        }
+        $hasHistory = Db::value('SELECT 1 FROM orders WHERE vendor_id = ? LIMIT 1', [$vendor['id']]) !== null;
+        if (!$hasHistory) {
+            throw new HttpException(403, 'vendor_not_approved', 'Your vendor application is ' . strtolower($vendor['status']) . '.');
+        }
+        return $vendor;
     }
 
     public function setSuspended(int $vendorId, int $adminId, bool $suspend, ?string $reason = null, ?string $ip = null): array

@@ -94,6 +94,7 @@ $permissionNames = [
     'users.view'             => 'View users',
     'users.manage'           => 'Manage users and devices',
     'payments.view'          => 'View payments',
+    'payments.manage'        => 'Mark payments paid and refund them',
     'payouts.process'        => 'Process vendor payouts',
     'payouts.request'        => 'Request a payout',
     'wallet.view'            => 'View vendor wallet',
@@ -413,11 +414,11 @@ if (Db::value('SELECT 1 FROM orders WHERE order_no = ?', ['ML-100001']) === null
     Db::insert('payments', ['order_id' => $orderId, 'method_id' => $cashId, 'status_id' => $paidId, 'amount' => '170.00']);
     Db::insert('ratings', ['order_id' => $orderId, 'customer_id' => $albertId, 'vendor_id' => $vendorId, 'stars' => 5, 'comment' => 'Fast delivery, water was clean.']);
 
-    $earningType = (int) Db::value('SELECT id FROM transaction_types WHERE name = ?', ['Order earning']);
     $commissionType = (int) Db::value('SELECT id FROM transaction_types WHERE name = ?', ['Commission']);
-    Db::insert('wallet_transactions', ['vendor_id' => $vendorId, 'type_id' => $earningType, 'order_id' => $orderId, 'amount' => '170.00', 'balance_after' => '170.00', 'note' => 'Cash order ML-100001']);
-    Db::insert('wallet_transactions', ['vendor_id' => $vendorId, 'type_id' => $commissionType, 'order_id' => $orderId, 'amount' => '-12.00', 'balance_after' => '158.00', 'note' => 'Commission on ML-100001']);
-    Db::update('vendor_wallets', ['balance' => '158.00'], 'vendor_id = ?', [$vendorId]);
+    // Cash orders: the vendor already holds the cash, so the wallet only records
+    // the commission they owe the platform.
+    Db::insert('wallet_transactions', ['vendor_id' => $vendorId, 'type_id' => $commissionType, 'order_id' => $orderId, 'amount' => '-12.00', 'balance_after' => '-12.00', 'note' => 'Commission on cash order ML-100001']);
+    Db::update('vendor_wallets', ['balance' => '-12.00'], 'vendor_id = ?', [$vendorId]);
     Db::update('vendors', ['avg_rating' => 5.00, 'rating_count' => 1], 'id = ?', [$vendorId]);
 }
 

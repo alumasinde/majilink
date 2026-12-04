@@ -22,6 +22,9 @@ final class OrderService
         'Expired'    => [],
     ];
 
+    /** An order can only be paid for while it can still be delivered. */
+    public const PAYABLE_STATUSES = ['Pending', 'Accepted', 'On the way'];
+
     public function __construct(
         private readonly SettingsService $settings = new SettingsService(),
         private readonly PricingService $pricing = new PricingService(),
@@ -178,8 +181,9 @@ final class OrderService
     {
         $order = $this->guardVendorOrder($vendorId, $orderId);
         $this->assertNotExpired($order);
-        $this->transition($order, 'Accepted', (int) $order['vendor_user_id'], null);
-        Db::update('orders', ['accepted_at' => gmdate('Y-m-d H:i:s')], 'id = ?', [$orderId]);
+        $this->transition($order, 'Accepted', (int) $order['vendor_user_id'], null, static function () use ($orderId): void {
+            Db::update('orders', ['accepted_at' => gmdate('Y-m-d H:i:s')], 'id = ?', [$orderId]);
+        });
 
         $this->notifications->send(
             (int) $order['customer_id'],
@@ -194,6 +198,7 @@ final class OrderService
     {
         $order = $this->guardVendorOrder($vendorId, $orderId);
         $this->transition($order, 'Declined', (int) $order['vendor_user_id'], $reason);
+        $this->flagRefundIfPaid($order);
         $this->notifications->send(
             (int) $order['customer_id'],
             'Order declined',
@@ -219,8 +224,11 @@ final class OrderService
     public function markDelivered(int $vendorId, int $orderId): array
     {
         $order = $this->guardVendorOrder($vendorId, $orderId);
-        $this->transition($order, 'Delivered', (int) $order['vendor_user_id'], null);
-        $this->afterDelivery($order);
+        // Status change and wallet settlement commit together or not at all.
+        $this->transition($order, 'Delivered', (int) $order['vendor_user_id'], null, function () use ($order): void {
+            $this->settleDelivery($order);
+        });
+        $this->notifyDelivered($order);
         return $this->present($this->row($orderId), 'vendor');
     }
 
@@ -234,8 +242,10 @@ final class OrderService
             throw HttpException::conflict('This order can no longer be cancelled.');
         }
         $reason = $reason !== null && trim($reason) !== '' ? mb_substr(trim($reason), 0, 255) : 'Cancelled by customer';
-        $this->transition($order, 'Cancelled', $customerId, $reason);
-        Db::update('orders', ['cancelled_by' => $customerId, 'cancel_reason' => $reason], 'id = ?', [$orderId]);
+        $this->transition($order, 'Cancelled', $customerId, $reason, static function () use ($orderId, $customerId, $reason): void {
+            Db::update('orders', ['cancelled_by' => $customerId, 'cancel_reason' => $reason], 'id = ?', [$orderId]);
+        });
+        $this->flagRefundIfPaid($order);
 
         $this->notifications->notifyVendorUser(
             (int) $order['vendor_user_id'],
@@ -255,11 +265,13 @@ final class OrderService
         if (trim($reason) === '') {
             throw HttpException::validation(['reason' => 'A cancellation reason is required.']);
         }
-        $this->transition($order, 'Cancelled', (int) $order['vendor_user_id'], $reason);
-        Db::update('orders', [
-            'cancelled_by' => $order['vendor_user_id'],
-            'cancel_reason'=> mb_substr(trim($reason), 0, 255),
-        ], 'id = ?', [$orderId]);
+        $this->transition($order, 'Cancelled', (int) $order['vendor_user_id'], $reason, static function () use ($order, $orderId, $reason): void {
+            Db::update('orders', [
+                'cancelled_by' => $order['vendor_user_id'],
+                'cancel_reason'=> mb_substr(trim($reason), 0, 255),
+            ], 'id = ?', [$orderId]);
+        });
+        $this->flagRefundIfPaid($order);
 
         $this->notifications->send(
             (int) $order['customer_id'],
@@ -276,26 +288,39 @@ final class OrderService
         if (trim($reason) === '') {
             throw HttpException::validation(['reason' => 'A reason is required for an override.']);
         }
+        if (!array_key_exists($status, self::TRANSITIONS)) {
+            throw HttpException::validation(['status' => 'Unknown order status.']);
+        }
         $order = $this->row($orderId);
         if ($order['status_name'] === $status) {
             throw HttpException::conflict('The order is already ' . $status . '.');
         }
+        if ($order['status_name'] === 'Delivered') {
+            // Delivered orders are settled in the vendor wallet; undo money with a refund instead.
+            throw HttpException::conflict('A delivered order cannot be moved. Refund the payment instead.');
+        }
+        $fromId = $this->statusId($order['status_name']);
         $statusId = $this->statusId($status);
-        Db::transaction(function () use ($order, $statusId, $adminId, $reason): void {
-            Db::update('orders', ['status_id' => $statusId], 'id = ?', [$order['id']]);
+        Db::transaction(function () use ($order, $fromId, $statusId, $status, $adminId, $reason): void {
+            $changed = Db::update('orders', ['status_id' => $statusId], 'id = ? AND status_id = ?', [$order['id'], $fromId]);
+            if ($changed !== 1) {
+                throw HttpException::conflict('This order changed while you were editing it. Reload and try again.');
+            }
             Db::insert('order_status_history', [
                 'order_id'   => $order['id'],
                 'status_id'  => $statusId,
                 'changed_by' => $adminId,
                 'note'       => 'Admin override: ' . $reason,
             ]);
+            if ($status === 'Delivered') {
+                $this->settleDelivery($order);
+            }
+            if ($status === 'Cancelled') {
+                Db::update('orders', ['cancelled_by' => $adminId, 'cancel_reason' => mb_substr($reason, 0, 255)], 'id = ?', [$order['id']]);
+            }
         });
-        if ($status === 'Delivered') {
-            Db::update('orders', ['delivered_at' => gmdate('Y-m-d H:i:s')], 'id = ?', [$order['id']]);
-            $this->afterDelivery($order);
-        }
-        if ($status === 'Cancelled') {
-            Db::update('orders', ['cancelled_by' => $adminId, 'cancel_reason' => mb_substr($reason, 0, 255)], 'id = ?', [$order['id']]);
+        if (in_array($status, ['Cancelled', 'Declined', 'Expired'], true)) {
+            $this->flagRefundIfPaid($order);
         }
         $this->audit->record($adminId, 'orders.override_status', 'orders', $orderId, [
             'from' => $order['status_name'], 'to' => $status, 'reason' => $reason,
@@ -319,8 +344,16 @@ final class OrderService
              JOIN vendors v ON v.id = o.vendor_id
              WHERE s.name = 'Pending' AND o.expires_at IS NOT NULL AND o.expires_at < UTC_TIMESTAMP()"
         );
+        $count = 0;
         foreach ($rows as $row) {
-            $this->transition(['id' => $row['id'], 'status_name' => 'Pending'], 'Expired', null, 'Expired automatically');
+            try {
+                $this->transition(['id' => $row['id'], 'status_name' => 'Pending'], 'Expired', null, 'Expired automatically');
+            } catch (HttpException) {
+                // The vendor accepted (or the customer cancelled) in the meantime.
+                continue;
+            }
+            $count++;
+            $this->flagRefundIfPaid($this->row((int) $row['id']));
             $this->notifications->send(
                 (int) $row['customer_id'],
                 'Order expired',
@@ -328,7 +361,7 @@ final class OrderService
                 ['type' => 'order_expired', 'order_id' => (string) $row['id']]
             );
         }
-        return count($rows);
+        return $count;
     }
 
     public function listForAdmin(?string $status = null, ?string $search = null, ?string $from = null, ?string $to = null): array
@@ -490,7 +523,7 @@ final class OrderService
                 'cancel'  => in_array($status, ['Pending', 'Accepted'], true),
                 'rate'    => $status === 'Delivered' && $order['rating_stars'] === null,
                 'call_vendor' => in_array($status, ['Accepted', 'On the way'], true),
-                'pay_mpesa'   => $status !== 'Delivered' && ($order['payment_method'] ?? '') === 'M-Pesa'
+                'pay_mpesa'   => in_array($status, self::PAYABLE_STATUSES, true) && ($order['payment_method'] ?? '') === 'M-Pesa'
                     && in_array($order['payment_status'] ?? '', ['Unpaid', 'Failed', 'Pending'], true),
             ];
         }
@@ -500,6 +533,7 @@ final class OrderService
                 'decline' => $status === 'Pending',
                 'on_the_way' => $status === 'Accepted',
                 'delivered'  => in_array($status, ['Accepted', 'On the way'], true),
+                'cancel'     => in_array($status, ['Accepted', 'On the way'], true),
                 'navigate'   => $accepted && !in_array($status, ['Delivered', 'Cancelled', 'Declined', 'Expired'], true),
                 'call_customer' => $accepted && !in_array($status, ['Delivered'], true),
             ];
@@ -507,44 +541,104 @@ final class OrderService
         return [];
     }
 
-    private function transition(array $order, string $to, ?int $by, ?string $note): void
+    /**
+     * Moves an order between statuses. The UPDATE only matches while the order is
+     * still in the status this request read, so two racing requests (a double tap,
+     * or a cancel and a delivery at once) cannot both succeed. $inside runs in the
+     * same transaction, after the status has changed.
+     */
+    private function transition(array $order, string $to, ?int $by, ?string $note, ?callable $inside = null): void
     {
         $from = $order['status_name'];
         if (!in_array($to, self::TRANSITIONS[$from] ?? [], true)) {
             throw HttpException::conflict("Cannot move an order from {$from} to {$to}.");
         }
+        $fromId = $this->statusId($from);
         $statusId = $this->statusId($to);
-        Db::transaction(function () use ($order, $statusId, $by, $note): void {
-            Db::update('orders', ['status_id' => $statusId], 'id = ?', [$order['id']]);
+        Db::transaction(function () use ($order, $fromId, $statusId, $by, $note, $inside): void {
+            $changed = Db::update('orders', ['status_id' => $statusId], 'id = ? AND status_id = ?', [$order['id'], $fromId]);
+            if ($changed !== 1) {
+                throw HttpException::conflict('This order was just updated. Refresh to see its current status.');
+            }
             Db::insert('order_status_history', [
                 'order_id'   => $order['id'],
                 'status_id'  => $statusId,
                 'changed_by' => $by,
                 'note'       => $note,
             ]);
+            if ($inside !== null) {
+                $inside();
+            }
         });
     }
 
-    private function afterDelivery(array $order): void
+    /**
+     * Wallet settlement for a delivered order. Runs inside the delivery transaction.
+     *
+     * Cash: the vendor already holds the customer's cash, so the wallet only records
+     * the commission they owe (a debit; the balance may go negative).
+     * M-Pesa: the platform holds the money, so the vendor is credited the total less
+     * commission, but only once the payment is confirmed. A payment confirmed after
+     * delivery is credited by PaymentService at that point instead.
+     */
+    private function settleDelivery(array $order): void
     {
         $orderId = (int) $order['id'];
         $vendorId = (int) $order['vendor_id'];
-        $gross = Money::cents($order['unit_price']) * (int) $order['quantity'] + Money::cents($order['delivery_fee']);
-        $commission = Money::cents($order['commission_amount']);
-
-        if (($order['payment_method'] ?? 'Cash') === 'Cash') {
-            if (!$this->wallet->hasEntry($vendorId, $orderId, 'Order earning')) {
-                $this->wallet->credit($vendorId, 'Order earning', $orderId, $gross, 'Cash order ' . $order['order_no']);
-                $this->wallet->debit($vendorId, 'Commission', $orderId, $commission, 'Commission on ' . $order['order_no']);
-            }
-        }
-
         Db::update('orders', ['delivered_at' => gmdate('Y-m-d H:i:s')], 'id = ?', [$orderId]);
+
+        // Locking read: sees a payment confirmed by a callback that committed a moment ago.
+        $payment = Db::one(
+            'SELECT p.id, pm.name AS method, ps.name AS status FROM payments p
+             JOIN payment_methods pm ON pm.id = p.method_id
+             JOIN payment_statuses ps ON ps.id = p.status_id
+             WHERE p.order_id = ? ORDER BY p.id DESC LIMIT 1 FOR UPDATE',
+            [$orderId]
+        );
+        $method = $payment['method'] ?? 'Cash';
+
+        if ($method === 'Cash') {
+            $this->wallet->debit($vendorId, 'Commission', $orderId, Money::cents($order['commission_amount']), 'Commission on cash order ' . $order['order_no']);
+            if ($payment !== null && $payment['status'] !== 'Paid') {
+                $paidId = (int) Db::value('SELECT id FROM payment_statuses WHERE name = ?', ['Paid']);
+                Db::update('payments', ['status_id' => $paidId], 'id = ?', [$payment['id']]);
+            }
+            return;
+        }
+        if ($payment !== null && $payment['status'] === 'Paid') {
+            $this->wallet->creditOrderEarning($order);
+        }
+    }
+
+    private function notifyDelivered(array $order): void
+    {
         $this->notifications->send(
             (int) $order['customer_id'],
             'Delivered',
             'Your water has arrived. Rate ' . $order['business_name'] . ' to help your neighbours.',
-            ['type' => 'order_delivered', 'order_id' => (string) $orderId]
+            ['type' => 'order_delivered', 'order_id' => (string) $order['id']]
+        );
+    }
+
+    /** A confirmed M-Pesa payment on an order that will never be delivered must go back to the customer. */
+    private function flagRefundIfPaid(array $order): void
+    {
+        $paid = Db::value(
+            "SELECT p.id FROM payments p
+             JOIN payment_methods pm ON pm.id = p.method_id
+             JOIN payment_statuses ps ON ps.id = p.status_id
+             WHERE p.order_id = ? AND pm.name = 'M-Pesa' AND ps.name = 'Paid' LIMIT 1",
+            [$order['id']]
+        );
+        if ($paid === null) {
+            return;
+        }
+        $this->audit->record(null, 'payments.refund_needed', 'payments', (int) $paid, ['order_id' => (int) $order['id']]);
+        $this->notifications->send(
+            (int) $order['customer_id'],
+            'Refund on the way',
+            'Your M-Pesa payment for ' . $order['order_no'] . ' will be refunded because the order was not delivered.',
+            ['type' => 'payment_refund_pending', 'order_id' => (string) $order['id']]
         );
     }
 

@@ -7,6 +7,7 @@ use MajiLink\Http\Response;
 use MajiLink\Services\SettingsService;
 use MajiLink\Support\Clock;
 use MajiLink\Support\Config;
+use MajiLink\Support\Db;
 
 /**
  * Public runtime configuration. This is what lets one APK talk to any backend:
@@ -56,6 +57,12 @@ final class ConfigController
                 'default_radius_km'    => $this->settings->int('default_radius_km', 3),
                 'max_radius_km'        => $this->settings->int('max_radius_km', 5),
                 'order_expiry_minutes' => $this->settings->int('order_expiry_minutes', 5),
+            ],
+            // Small reference lists the app needs for forms (vendor application,
+            // repeat deliveries), so it never hard-codes database ids.
+            'lookups' => [
+                'water_sources' => Db::all('SELECT id, name FROM water_sources ORDER BY name'),
+                'frequencies'   => Db::all('SELECT id, name, interval_days FROM frequencies ORDER BY interval_days'),
             ],
             'server_time' => Clock::now(),
         ]);

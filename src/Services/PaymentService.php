@@ -24,7 +24,7 @@ final class PaymentService
         if ((int) $order['customer_id'] !== $customerId) {
             throw HttpException::notFound('Order not found.');
         }
-        if ($order['status_name'] === 'Delivered' || $order['status_name'] === 'Cancelled') {
+        if (!in_array($order['status_name'], OrderService::PAYABLE_STATUSES, true)) {
             throw HttpException::conflict('This order is closed.');
         }
         if (($order['payment_method'] ?? '') !== 'M-Pesa') {
@@ -44,15 +44,25 @@ final class PaymentService
             $msisdn = $normalised;
         }
 
-        $push = $this->mpesa->stkPush((string) $msisdn, Money::cents($order['total']), $order['order_no'], 'MajiLink water delivery');
-        $pendingId = (int) Db::value('SELECT id FROM payment_statuses WHERE name = ?', ['Pending']);
+        $amountCents = Money::cents($order['total']);
+        $push = $this->mpesa->stkPush((string) $msisdn, $amountCents, $order['order_no'], 'MajiLink water delivery');
+        $pendingId = $this->paymentStatusId('Pending');
+        $paidId = $this->paymentStatusId('Paid');
 
-        Db::transaction(function () use ($order, $msisdn, $push, $pendingId): void {
+        Db::transaction(function () use ($order, $msisdn, $push, $pendingId, $paidId, $amountCents): void {
+            // Every prompt is kept: if the customer completes an earlier one after
+            // retrying, its callback still finds this payment.
+            Db::insert('mpesa_requests', [
+                'payment_id'          => $order['payment_id'],
+                'checkout_request_id' => $push['checkout_request_id'],
+                'amount'              => Money::decimal(MpesaService::wholeShillings($amountCents) * 100),
+                'phone'               => (string) $msisdn,
+            ]);
             Db::update('payments', [
                 'status_id'                 => $pendingId,
                 'phone'                     => (string) $msisdn,
                 'mpesa_checkout_request_id' => $push['checkout_request_id'],
-            ], 'id = ?', [$order['payment_id']]);
+            ], 'id = ? AND status_id <> ?', [$order['payment_id'], $paidId]);
         });
 
         return [
@@ -65,12 +75,22 @@ final class PaymentService
     }
 
     /**
-     * Daraja callback. Idempotent by CheckoutRequestID: a repeated callback for
-     * an already-paid payment is acknowledged without double-crediting the wallet.
+     * Daraja callback. Only accepted with the shared secret from the callback URL
+     * (MPESA_CALLBACK_SECRET), and a success is only recorded when the amount paid
+     * matches the amount requested. Idempotent: a repeated callback for an
+     * already-paid payment is acknowledged without crediting anyone twice.
      */
-    public function handleCallback(array $payload): array
+    public function handleCallback(array $payload, ?string $secret): array
     {
-        $body = $payload['Body']['stkCallback'] ?? $payload['Body'] ?? null;
+        $expected = $this->mpesa->callbackSecret();
+        // Simulated payments (local development only, never production) may skip
+        // the secret; anything touching real money must present it.
+        $allowUnsigned = $expected === '' && $this->mpesa->isSimulated();
+        if (!$allowUnsigned && ($expected === '' || $secret === null || !hash_equals($expected, $secret))) {
+            throw new HttpException(403, 'forbidden', 'Callback rejected.');
+        }
+
+        $body = $payload['Body']['stkCallback'] ?? null;
         if (!is_array($body)) {
             throw HttpException::badRequest('Malformed M-Pesa callback.');
         }
@@ -79,34 +99,16 @@ final class PaymentService
             throw HttpException::badRequest('Callback is missing CheckoutRequestID.');
         }
 
-        $payment = Db::one('SELECT * FROM payments WHERE mpesa_checkout_request_id = ?', [$checkoutId]);
-        if ($payment === null) {
+        $request = Db::one('SELECT * FROM mpesa_requests WHERE checkout_request_id = ?', [$checkoutId]);
+        if ($request === null) {
             // Acknowledge unknown callbacks so Safaricom stops retrying.
             return ['ok' => true, 'ignored' => true];
         }
-        $statusName = (string) Db::value('SELECT name FROM payment_statuses WHERE id = ?', [$payment['status_id']]);
-        $raw = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-
-        if ($statusName === 'Paid') {
-            return ['ok' => true, 'duplicate' => true];
-        }
+        $raw = (string) json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
 
         $resultCode = (int) ($body['ResultCode'] ?? 1);
-        $paidId = (int) Db::value('SELECT id FROM payment_statuses WHERE name = ?', ['Paid']);
-        $failedId = (int) Db::value('SELECT id FROM payment_statuses WHERE name = ?', ['Failed']);
-
         if ($resultCode !== 0) {
-            Db::update('payments', ['status_id' => $failedId, 'raw_callback' => $raw], 'id = ?', [$payment['id']]);
-            $customerId = Db::value('SELECT customer_id FROM orders WHERE id = ?', [$payment['order_id']]);
-            if ($customerId !== null) {
-                $this->notifications->send(
-                    (int) $customerId,
-                    'M-Pesa payment failed',
-                    'We could not confirm your payment. Try again or pay cash on delivery.',
-                    ['type' => 'payment_failed', 'order_id' => (string) $payment['order_id']]
-                );
-            }
-            return ['ok' => true, 'status' => 'Failed'];
+            return $this->recordFailure($request, $raw);
         }
 
         $items = [];
@@ -116,73 +118,124 @@ final class PaymentService
             }
         }
         $receipt = isset($items['MpesaReceiptNumber']) ? (string) $items['MpesaReceiptNumber'] : null;
+        $paidCents = isset($items['Amount']) && is_numeric($items['Amount']) ? Money::cents($items['Amount']) : null;
+        if ($paidCents === null || $paidCents < Money::cents($request['amount'])) {
+            $this->audit->record(null, 'payments.amount_mismatch', 'payments', (int) $request['payment_id'], [
+                'checkout_request_id' => $checkoutId,
+                'expected'            => $request['amount'],
+                'received'            => $items['Amount'] ?? null,
+            ]);
+            return ['ok' => true, 'ignored' => true];
+        }
 
-        Db::transaction(function () use ($payment, $paidId, $receipt, $raw): void {
-            Db::update('payments', [
-                'status_id'    => $paidId,
-                'mpesa_receipt'=> $receipt,
-                'raw_callback' => $raw,
-            ], 'id = ?', [$payment['id']]);
-        });
+        return $this->recordSuccess((int) $request['payment_id'], $receipt, $raw);
+    }
 
-        $this->creditVendorForPaidOrder((int) $payment['order_id']);
-        return ['ok' => true, 'status' => 'Paid', 'receipt' => $receipt];
+    /**
+     * Cron: asks Daraja about prompts that never got a callback (lost callbacks,
+     * downtime), so a paid order is not left showing "Pending" forever.
+     */
+    public function reconcilePending(): int
+    {
+        if ($this->mpesa->isSimulated() || !$this->mpesa->isConfigured()) {
+            return 0;
+        }
+        $rows = Db::all(
+            "SELECT r.* FROM mpesa_requests r
+             JOIN payments p ON p.id = r.payment_id AND p.mpesa_checkout_request_id = r.checkout_request_id
+             JOIN payment_statuses ps ON ps.id = p.status_id
+             WHERE ps.name = 'Pending'
+               AND r.created_at < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 MINUTE)
+               AND r.created_at > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 DAY)
+             ORDER BY r.id LIMIT 20"
+        );
+        $settled = 0;
+        foreach ($rows as $request) {
+            $result = $this->mpesa->queryStatus((string) $request['checkout_request_id']);
+            if ($result === null) {
+                continue;
+            }
+            $raw = (string) json_encode(['stk_query' => $result]);
+            if ($result['result_code'] === 0) {
+                $this->recordSuccess((int) $request['payment_id'], null, $raw);
+            } else {
+                $this->recordFailure($request, $raw);
+            }
+            $settled++;
+        }
+        return $settled;
     }
 
     /** Used by the admin portal to settle a stuck callback manually. */
     public function markPaidManually(int $paymentId, int $adminId, ?string $receipt, ?string $ip = null): void
     {
-        $payment = Db::one('SELECT * FROM payments WHERE id = ?', [$paymentId]);
-        if ($payment === null) {
-            throw HttpException::notFound('Payment not found.');
+        $payment = $this->paymentWithMethod($paymentId);
+        if ($payment['method'] !== 'M-Pesa') {
+            throw HttpException::conflict('Cash payments are settled when the order is delivered.');
         }
-        $statusName = (string) Db::value('SELECT name FROM payment_statuses WHERE id = ?', [$payment['status_id']]);
-        if ($statusName === 'Paid') {
+        if ($payment['status'] === 'Paid') {
             throw HttpException::conflict('That payment is already paid.');
         }
-        $paidId = (int) Db::value('SELECT id FROM payment_statuses WHERE name = ?', ['Paid']);
-        Db::update('payments', [
-            'status_id'     => $paidId,
-            'mpesa_receipt' => $receipt,
-        ], 'id = ?', [$paymentId]);
-        $this->creditVendorForPaidOrder((int) $payment['order_id']);
+        $receipt = $receipt !== null ? trim($receipt) : '';
+        if ($receipt === '') {
+            throw HttpException::validation(['mpesa_receipt' => 'Enter the M-Pesa receipt number.']);
+        }
+        $result = $this->recordSuccess($paymentId, $receipt, null);
+        if (($result['status'] ?? '') !== 'Paid') {
+            throw HttpException::conflict('That payment is already paid.');
+        }
         $this->audit->record($adminId, 'payments.mark_paid', 'payments', $paymentId, ['receipt' => $receipt], $ip);
     }
 
+    /**
+     * Records a refund. The money itself is returned to the customer through the
+     * M-Pesa portal (reversal or B2C); this keeps the books in step: the vendor
+     * gives back exactly what their wallet was credited for the order, if anything.
+     */
     public function refund(int $paymentId, int $adminId, ?string $reason, ?string $ip = null): void
     {
-        $payment = Db::one('SELECT * FROM payments WHERE id = ?', [$paymentId]);
-        if ($payment === null) {
-            throw HttpException::notFound('Payment not found.');
+        $payment = $this->paymentWithMethod($paymentId);
+        if ($payment['method'] !== 'M-Pesa') {
+            throw HttpException::conflict('Only M-Pesa payments can be refunded here.');
         }
-        $statusName = (string) Db::value('SELECT name FROM payment_statuses WHERE id = ?', [$payment['status_id']]);
-        if ($statusName !== 'Paid') {
+        if ($payment['status'] !== 'Paid') {
             throw HttpException::conflict('Only paid payments can be refunded.');
         }
-        $refundedId = (int) Db::value('SELECT id FROM payment_statuses WHERE name = ?', ['Refunded']);
-        Db::update('payments', ['status_id' => $refundedId], 'id = ?', [$paymentId]);
+        $paidId = $this->paymentStatusId('Paid');
+        $refundedId = $this->paymentStatusId('Refunded');
 
-        $order = Db::one('SELECT * FROM orders WHERE id = ?', [$payment['order_id']]);
-        if ($order !== null) {
-            $this->wallet->debit(
-                (int) $order['vendor_id'],
-                'Refund',
-                (int) $order['id'],
-                Money::cents($payment['amount']),
-                'Refund for ' . $order['order_no'] . ($reason ? ' — ' . $reason : '')
-            );
-        }
+        Db::transaction(function () use ($payment, $paymentId, $paidId, $refundedId, $reason): void {
+            $changed = Db::update('payments', ['status_id' => $refundedId], 'id = ? AND status_id = ?', [$paymentId, $paidId]);
+            if ($changed !== 1) {
+                throw HttpException::conflict('This payment was already refunded.');
+            }
+            $order = Db::one('SELECT * FROM orders WHERE id = ?', [$payment['order_id']]);
+            if ($order === null) {
+                return;
+            }
+            $credited = $this->wallet->entryAmountCents((int) $order['vendor_id'], (int) $order['id'], 'Order earning');
+            if ($credited !== null && $credited > 0) {
+                $this->wallet->debit(
+                    (int) $order['vendor_id'],
+                    'Refund',
+                    (int) $order['id'],
+                    $credited,
+                    'Refund for ' . $order['order_no'] . ($reason ? ' — ' . $reason : '')
+                );
+            }
+        });
         $this->audit->record($adminId, 'payments.refund', 'payments', $paymentId, ['reason' => $reason], $ip);
     }
 
     public function listForAdmin(?string $status = null, ?string $method = null, ?string $search = null): array
     {
-        $sql = 'SELECT p.*, ps.name AS status, pm.name AS method, o.order_no, o.total AS order_total,
+        $sql = 'SELECT p.*, ps.name AS status, pm.name AS method, o.order_no, o.total AS order_total, os.name AS order_status,
                        CONCAT(u.first_name, " ", u.last_name) AS customer_name, v.business_name
                 FROM payments p
                 JOIN payment_statuses ps ON ps.id = p.status_id
                 JOIN payment_methods pm ON pm.id = p.method_id
                 JOIN orders o ON o.id = p.order_id
+                JOIN order_statuses os ON os.id = o.status_id
                 JOIN users u ON u.id = o.customer_id
                 JOIN vendors v ON v.id = o.vendor_id
                 WHERE 1 = 1';
@@ -204,21 +257,95 @@ final class PaymentService
         return Db::all($sql, $params);
     }
 
-    private function creditVendorForPaidOrder(int $orderId): void
+    /**
+     * Marks the payment paid (once) and, if the order was already delivered,
+     * credits the vendor. A payment that lands on an order that can no longer be
+     * delivered is flagged for a refund instead of credited.
+     */
+    private function recordSuccess(int $paymentId, ?string $receipt, ?string $raw): array
     {
-        $order = Db::one('SELECT * FROM orders WHERE id = ?', [$orderId]);
-        if ($order === null) {
+        $paidId = $this->paymentStatusId('Paid');
+
+        $orderId = Db::value('SELECT order_id FROM payments WHERE id = ?', [$paymentId]);
+        if ($orderId === null) {
+            return ['ok' => true, 'ignored' => true];
+        }
+
+        $outcome = Db::transaction(function () use ($paymentId, $orderId, $paidId, $receipt, $raw): array {
+            // Lock order, then payment: the same order the delivery path takes, so
+            // a delivery happening right now is settled by exactly one of the two.
+            $order = Db::one(
+                'SELECT o.*, s.name AS status_name FROM orders o
+                 JOIN order_statuses s ON s.id = o.status_id WHERE o.id = ? FOR UPDATE',
+                [$orderId]
+            );
+            $payment = Db::one('SELECT * FROM payments WHERE id = ? FOR UPDATE', [$paymentId]);
+            if ($payment === null) {
+                return ['ok' => true, 'ignored' => true];
+            }
+            if ((int) $payment['status_id'] === $paidId) {
+                return ['ok' => true, 'duplicate' => true];
+            }
+            $update = ['status_id' => $paidId, 'mpesa_receipt' => $receipt ?? $payment['mpesa_receipt']];
+            if ($raw !== null) {
+                $update['raw_callback'] = $raw;
+            }
+            Db::update('payments', $update, 'id = ?', [$paymentId]);
+
+            if ($order !== null && $order['status_name'] === 'Delivered') {
+                $this->wallet->creditOrderEarning($order);
+            }
+            return ['ok' => true, 'status' => 'Paid', 'receipt' => $update['mpesa_receipt'], '_order' => $order];
+        });
+
+        $order = $outcome['_order'] ?? null;
+        unset($outcome['_order']);
+        if ($order !== null) {
+            $this->notifyPaid($order, in_array($order['status_name'], OrderService::PAYABLE_STATUSES, true) || $order['status_name'] === 'Delivered');
+        }
+        return $outcome;
+    }
+
+    private function recordFailure(array $request, string $raw): array
+    {
+        $failedId = $this->paymentStatusId('Failed');
+        $paidId = $this->paymentStatusId('Paid');
+        // Only the latest prompt decides a failure: a cancelled earlier prompt must
+        // not fail a newer one the customer is completing right now.
+        $changed = Db::update(
+            'payments',
+            ['status_id' => $failedId, 'raw_callback' => $raw],
+            'id = ? AND status_id <> ? AND mpesa_checkout_request_id = ?',
+            [$request['payment_id'], $paidId, $request['checkout_request_id']]
+        );
+        if ($changed === 1) {
+            $customerId = Db::value('SELECT o.customer_id FROM payments p JOIN orders o ON o.id = p.order_id WHERE p.id = ?', [$request['payment_id']]);
+            $orderId = Db::value('SELECT order_id FROM payments WHERE id = ?', [$request['payment_id']]);
+            if ($customerId !== null) {
+                $this->notifications->send(
+                    (int) $customerId,
+                    'M-Pesa payment failed',
+                    'We could not confirm your payment. Try again or pay cash on delivery.',
+                    ['type' => 'payment_failed', 'order_id' => (string) $orderId]
+                );
+            }
+        }
+        return ['ok' => true, 'status' => 'Failed'];
+    }
+
+    private function notifyPaid(array $order, bool $orderIsLive): void
+    {
+        $orderId = (int) $order['id'];
+        if (!$orderIsLive) {
+            $this->audit->record(null, 'payments.refund_needed', 'orders', $orderId, ['order_status' => $order['status_name']]);
+            $this->notifications->send(
+                (int) $order['customer_id'],
+                'Refund on the way',
+                'We received KES ' . $order['total'] . ' for ' . $order['order_no'] . ', but the order is ' . strtolower($order['status_name']) . '. It will be refunded.',
+                ['type' => 'payment_refund_pending', 'order_id' => (string) $orderId]
+            );
             return;
         }
-        if ($this->wallet->hasEntry((int) $order['vendor_id'], $orderId, 'Order earning')) {
-            return;
-        }
-        $gross = Money::cents($order['unit_price']) * (int) $order['quantity'] + Money::cents($order['delivery_fee']);
-        $commission = Money::cents($order['commission_amount']);
-
-        // Net earnings are credited minus commission, per the M-Pesa rule.
-        $this->wallet->credit((int) $order['vendor_id'], 'Order earning', $orderId, $gross - $commission, 'M-Pesa earnings for ' . $order['order_no']);
-
         $this->notifications->send(
             (int) $order['customer_id'],
             'Payment received',
@@ -234,5 +361,25 @@ final class PaymentService
                 ['type' => 'payment_paid', 'order_id' => (string) $orderId]
             );
         }
+    }
+
+    private function paymentWithMethod(int $paymentId): array
+    {
+        $payment = Db::one(
+            'SELECT p.*, pm.name AS method, ps.name AS status FROM payments p
+             JOIN payment_methods pm ON pm.id = p.method_id
+             JOIN payment_statuses ps ON ps.id = p.status_id
+             WHERE p.id = ?',
+            [$paymentId]
+        );
+        if ($payment === null) {
+            throw HttpException::notFound('Payment not found.');
+        }
+        return $payment;
+    }
+
+    private function paymentStatusId(string $name): int
+    {
+        return (int) Db::value('SELECT id FROM payment_statuses WHERE name = ?', [$name]);
     }
 }

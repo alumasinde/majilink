@@ -124,6 +124,9 @@ final class AuthService
         if ($user === null) {
             throw new HttpException(401, 'invalid_credentials', 'Those details do not match our records.');
         }
+        if ((int) $user['is_active'] !== 1) {
+            throw new HttpException(403, 'account_disabled', 'This account has been disabled. Contact support.');
+        }
         $device = Db::one('SELECT * FROM user_devices WHERE user_id = ? AND device_uid = ?', [$user['id'], $input['device_uid']]);
         if ($device === null || $device['revoked_at'] !== null || $device['pin_hash'] === null) {
             throw new HttpException(401, 'pin_unavailable', 'Sign in with your password to set up this device.');
@@ -323,8 +326,11 @@ final class AuthService
              WHERE v.user_id = ?',
             [$user['id']]
         );
+        // Vendor mode stays available while a shop is under re-review or suspended,
+        // so the vendor can still finish accepted orders and reach their wallet. The
+        // app shows the shop's status and only an approved shop can go online.
         $modes = ['customer'];
-        if (in_array('vendor', $roles, true) && $vendor !== null && $vendor['status'] === 'Approved') {
+        if (in_array('vendor', $roles, true) && $vendor !== null && $vendor['status'] !== 'Rejected') {
             $modes[] = 'vendor';
         }
         return [

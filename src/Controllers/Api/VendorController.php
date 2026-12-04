@@ -46,7 +46,7 @@ final class VendorController
 
     public function profile(): void
     {
-        $this->vendors->requireApprovedVendor(Authenticator::id());
+        $this->vendors->requireVendorAccount(Authenticator::id());
         Response::ok(['application' => $this->vendors->application(Authenticator::id())]);
     }
 
@@ -68,14 +68,14 @@ final class VendorController
 
     public function orders(Request $request): void
     {
-        $vendor = $this->vendors->requireApprovedVendor(Authenticator::id());
+        $vendor = $this->vendors->requireVendorAccount(Authenticator::id());
         $filter = (string) ($request->query('filter') ?? '');
         Response::ok(['orders' => (new OrderService())->listForVendor((int) $vendor['id'], $filter !== '' ? $filter : null)]);
     }
 
     public function showOrder(array $params): void
     {
-        $vendor = $this->vendors->requireApprovedVendor(Authenticator::id());
+        $vendor = $this->vendors->requireVendorAccount(Authenticator::id());
         $orders = new OrderService();
         $order = $orders->forVendor((int) $vendor['id'], (int) $params['id']);
         $order['history'] = $orders->history((int) $params['id']);
@@ -90,57 +90,57 @@ final class VendorController
 
     public function decline(Request $request, array $params): void
     {
-        $vendor = $this->vendors->requireApprovedVendor(Authenticator::id());
+        $vendor = $this->vendors->requireVendorAccount(Authenticator::id());
         $reason = $request->data()['reason'] ?? null;
         Response::ok((new OrderService())->decline((int) $vendor['id'], (int) $params['id'], $reason));
     }
 
     public function onTheWay(array $params): void
     {
-        $vendor = $this->vendors->requireApprovedVendor(Authenticator::id());
+        $vendor = $this->vendors->requireVendorAccount(Authenticator::id());
         Response::ok((new OrderService())->markOnTheWay((int) $vendor['id'], (int) $params['id']));
     }
 
     public function delivered(array $params): void
     {
-        $vendor = $this->vendors->requireApprovedVendor(Authenticator::id());
+        $vendor = $this->vendors->requireVendorAccount(Authenticator::id());
         Response::ok((new OrderService())->markDelivered((int) $vendor['id'], (int) $params['id']));
     }
 
     public function cancelOrder(Request $request, array $params): void
     {
-        $vendor = $this->vendors->requireApprovedVendor(Authenticator::id());
+        $vendor = $this->vendors->requireVendorAccount(Authenticator::id());
         $input = Validator::validate($request->data(), ['reason' => 'required|string|min:3|max:255']);
         Response::ok((new OrderService())->cancelByVendor((int) $vendor['id'], (int) $params['id'], (string) $input['reason']));
     }
 
     public function wallet(): void
     {
-        $vendor = $this->vendors->requireApprovedVendor(Authenticator::id());
+        $vendor = $this->vendors->requireVendorAccount(Authenticator::id());
         Response::ok((new WalletService())->summary((int) $vendor['id']));
     }
 
     public function transactions(): void
     {
-        $vendor = $this->vendors->requireApprovedVendor(Authenticator::id());
+        $vendor = $this->vendors->requireVendorAccount(Authenticator::id());
         Response::ok(['transactions' => (new WalletService())->transactions((int) $vendor['id'])]);
     }
 
     public function payouts(): void
     {
-        $vendor = $this->vendors->requireApprovedVendor(Authenticator::id());
+        $vendor = $this->vendors->requireVendorAccount(Authenticator::id());
         Response::ok(['payouts' => (new PayoutService())->listForVendor((int) $vendor['id'])]);
     }
 
     public function requestPayout(Request $request): void
     {
-        $vendor = $this->vendors->requireApprovedVendor(Authenticator::id());
+        $vendor = $this->vendors->requireVendorAccount(Authenticator::id());
         Response::created((new PayoutService())->request((int) $vendor['id'], $request->data()));
     }
 
     public function ratings(): void
     {
-        $vendor = $this->vendors->requireApprovedVendor(Authenticator::id());
+        $vendor = $this->vendors->requireVendorAccount(Authenticator::id());
         Response::ok(['ratings' => (new RatingService())->forVendor((int) $vendor['id'])]);
     }
 }

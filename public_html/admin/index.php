@@ -310,7 +310,7 @@ function handle_action(string $action): void
             break;
 
         case 'payment_mark_paid':
-            require_permission('payments.view');
+            require_permission('payments.manage');
             (new PaymentService())->markPaidManually(
                 (int) $_POST['id'],
                 Authenticator::id(),
@@ -321,14 +321,14 @@ function handle_action(string $action): void
             break;
 
         case 'payment_refund':
-            require_permission('payments.view');
+            require_permission('payments.manage');
             (new PaymentService())->refund(
                 (int) $_POST['id'],
                 Authenticator::id(),
                 $_POST['reason'] ?? null,
                 $_SERVER['REMOTE_ADDR'] ?? null
             );
-            flash('success', 'Payment refunded.');
+            flash('success', 'Refund recorded and the vendor wallet adjusted. Send the money back to the customer from the M-Pesa portal.');
             break;
 
         case 'payout_approve':

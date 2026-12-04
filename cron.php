@@ -9,9 +9,22 @@ declare(strict_types=1);
 require __DIR__ . '/bootstrap.php';
 
 use MajiLink\Services\OrderService;
+use MajiLink\Services\PaymentService;
 use MajiLink\Services\RecurringService;
 use MajiLink\Services\SettingsService;
 use MajiLink\Support\Db;
+
+// One run at a time: a slow run that overlaps the next minute's would expire,
+// repeat and reconcile the same rows twice.
+$lockDir = BASE_PATH . '/storage/cache';
+if (!is_dir($lockDir)) {
+    mkdir($lockDir, 0775, true);
+}
+$lock = fopen($lockDir . '/cron.lock', 'c');
+if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB)) {
+    echo json_encode(['skipped' => 'previous run still active', 'ran_at' => gmdate('c')]) . PHP_EOL;
+    exit(0);
+}
 
 $settings = new SettingsService();
 
@@ -21,7 +34,10 @@ $expired = (new OrderService())->expireStale();
 // 2. Due repeat deliveries become fresh Pending orders.
 $recurring = (new RecurringService())->runDue();
 
-// 3. Vendors that stopped sending heartbeats go offline.
+// 3. M-Pesa prompts whose callback never arrived are checked with Daraja.
+$reconciled = (new PaymentService())->reconcilePending();
+
+// 4. Vendors that stopped sending heartbeats go offline.
 $offline = Db::run(
     "UPDATE vendors v
      JOIN vendor_application_statuses s ON s.id = v.application_status_id
@@ -35,5 +51,6 @@ echo json_encode([
     'expired_orders'   => $expired,
     'recurring_orders' => $recurring,
     'vendors_offline'  => $offline,
+    'payments_reconciled' => $reconciled,
     'ran_at'           => gmdate('c'),
 ], JSON_PRETTY_PRINT) . PHP_EOL;

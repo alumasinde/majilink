@@ -51,7 +51,8 @@ final class PricingTest extends MajiTestCase
         $pin = self::LAT + 0.008993;
         $quote = $this->pricing()->quote($this->vendor(), $pin, self::LNG, 1);
 
-        $expectedFee = 5000 + (int) round(2000 * $quote['distance_km']);
+        // Rounded up to whole shillings, the only unit M-Pesa can charge.
+        $expectedFee = (int) (ceil((5000 + 2000 * $quote['distance_km']) / 100) * 100);
 
         $this->assertGreaterThan(0.9, $quote['distance_km']);
         $this->assertLessThan(1.1, $quote['distance_km']);
@@ -147,5 +148,13 @@ final class PricingTest extends MajiTestCase
 
         $this->setting('min_quantity', '3');
         $this->assertSame(18000, $this->pricing()->minimumOrderCents($this->vendor()));
+    }
+
+    public function testTotalsAreAlwaysWholeShillings(): void
+    {
+        foreach ([0.0013, 0.0047, 0.0123, 0.0291] as $offset) {
+            $quote = $this->pricing()->quote($this->vendor(), self::LAT + $offset, self::LNG, 1);
+            $this->assertSame(0, $quote['_cents']['total'] % 100, 'Total ' . $quote['total'] . ' is not whole shillings.');
+        }
     }
 }
