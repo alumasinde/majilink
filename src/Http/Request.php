@@ -47,6 +47,11 @@ final class Request
                 }
             }
         }
+        // Some shared hosts drop the Authorization header whatever .htaccess says.
+        // The app also sends the token as X-Authorization, which nothing strips.
+        if (!isset($headers['authorization']) && !empty($headers['x-authorization'])) {
+            $headers['authorization'] = (string) $headers['x-authorization'];
+        }
         return new self(
             strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET'),
             rawurldecode($path),

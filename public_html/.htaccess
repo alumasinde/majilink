@@ -5,6 +5,11 @@
 # the landing page working because site/ only has index.html.
 DirectoryIndex index.php index.html
 
+# Second route for the bearer token on hosts where the rewrite rule below is ignored.
+<IfModule mod_setenvif.c>
+    SetEnvIf Authorization "(.+)" HTTP_AUTHORIZATION=$1
+</IfModule>
+
 <IfModule mod_rewrite.c>
     RewriteEngine On
     RewriteBase /

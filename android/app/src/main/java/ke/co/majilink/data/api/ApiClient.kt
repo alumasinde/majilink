@@ -77,7 +77,13 @@ object ApiClient {
                     .header("X-App-Version-Code", BuildConfig.VERSION_CODE.toString())
                     .header("X-App-Version-Name", BuildConfig.VERSION_NAME)
                     .header("X-Device-Uid", SessionStore.deviceUid)
-                    .apply { if (!token.isNullOrBlank()) header("Authorization", "Bearer $token") }
+                    .apply {
+                        if (!token.isNullOrBlank()) {
+                            header("Authorization", "Bearer $token")
+                            // Shared hosts can strip Authorization; the API also reads this one.
+                            header("X-Authorization", "Bearer $token")
+                        }
+                    }
                     .build()
                 chain.proceed(request)
             }
@@ -88,12 +94,17 @@ object ApiClient {
                     // it with old tokens would hide the real message. Signed-in account
                     // calls (/auth/me, /auth/devices, /auth/push-token) do refresh.
                     if (SIGN_IN_PATHS.any { path.endsWith(it) || path.contains("$it/") }) return null
+                    // Already retried with a fresh token and still refused: the token is not
+                    // the problem (or the server never sees it). Stop here instead of
+                    // refreshing in a loop, which burns the refresh token and signs the user out.
+                    if (response.priorResponse != null) return null
                     val sentToken = response.request.header("Authorization")?.removePrefix("Bearer ")
                     synchronized(this) {
                         val latest = SessionStore.accessToken
                         if (!latest.isNullOrBlank() && latest != sentToken) {
                             return response.request.newBuilder()
                                 .header("Authorization", "Bearer $latest")
+                                .header("X-Authorization", "Bearer $latest")
                                 .build()
                         }
                         val refreshToken = SessionStore.refreshToken
@@ -106,6 +117,7 @@ object ApiClient {
                         val renewed = runBlocking { refreshBlocking(refreshToken) } ?: return null
                         return response.request.newBuilder()
                             .header("Authorization", "Bearer ${renewed.accessToken}")
+                            .header("X-Authorization", "Bearer ${renewed.accessToken}")
                             .build()
                     }
                 }
